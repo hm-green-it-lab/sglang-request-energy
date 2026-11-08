@@ -18,9 +18,9 @@ Follow [INSTALL.md](INSTALL.md) to install and verify the engine dependency.
 | Phase | Status |
 |---|---|
 | 1. Step trace (scheduler steps + per-request demand) | Done, with and without the overlap scheduler |
-| 2. NVML power sampler | Not started |
-| 3. Offline attribution | Not started |
-| 4. Validation (overhead, isolated vs co-scheduled) | Not started |
+| 2. NVML power sampler | Implemented in the standalone SDK; sensor characterization remains open |
+| 3. Offline attribution | SDK live/replay implemented; physical request accuracy remains open |
+| 4. Validation (overhead, isolated vs co-scheduled) | Native software checks pass; reference accuracy and paired overhead remain open |
 
 Details and the optional improvements are in [PLAN.md](PLAN.md).
 
