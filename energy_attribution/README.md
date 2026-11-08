@@ -8,9 +8,12 @@ Systems".
 
 The `codex/request-energy-runtime` feature branch integrates that work with the
 independent attribution SDK. The native checker and plots remain unchanged.
-Tracing now requires the matching SDK 0.2.0 wheel; ordinary serving without
+Tracing now requires the matching SDK 0.2.1 wheel; ordinary serving without
 tracing does not. [Native/canonical configuration and contracts](CANONICAL_TRACE.md)
 describe both outputs and the central processor's separate responsibility.
+The SDK source and versioned wheels are published in
+[inference-energy-attributor](https://github.com/hm-green-it-lab/inference-energy-attributor/tree/codex/request-energy-sdk).
+Follow [INSTALL.md](INSTALL.md) to install and verify the engine dependency.
 
 | Phase | Status |
 |---|---|
@@ -46,7 +49,7 @@ Container Toolkit (`docker run --gpus all` works), and git.
 **1. Clone the fork.**
 
 ```bash
-git clone -b resource-tracking https://github.com/hm-green-it-lab/sglang-request-energy.git
+git clone -b codex/request-energy-runtime https://github.com/hm-green-it-lab/sglang-request-energy.git
 cd sglang-request-energy
 ```
 
@@ -57,20 +60,20 @@ land in `energy_attribution/runs/$RUN` on the host.
 ```bash
 MODEL=Qwen/Qwen2.5-1.5B-Instruct
 RUN=$(date +%F)_my-run
-SDK_WHEEL=/absolute/path/to/llm_request_energy-0.2.0-py3-none-any.whl
+SDK_WHEEL=/absolute/path/to/llm_request_energy-0.2.1-py3-none-any.whl
 mkdir -p energy_attribution/runs/$RUN
 
 docker run --rm -it --init --name sglang-trace \
     --gpus all --shm-size 32g --ipc=host -p 30000:30000 \
     -v "$PWD":/workspace/sglang -w /workspace/sglang \
-    -v "$SDK_WHEEL":/tmp/llm_request_energy-0.2.0-py3-none-any.whl:ro \
+    -v "$SDK_WHEEL":/tmp/llm_request_energy-0.2.1-py3-none-any.whl:ro \
     -v ~/.cache/huggingface:/root/.cache/huggingface \
     -e HF_TOKEN \
     -e SGLANG_ENABLE_STEP_TRACE=1 \
     -e SGLANG_STEP_TRACE_DIR=/workspace/sglang/energy_attribution/runs/$RUN \
     -e SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND=python \
     lmsysorg/sglang:v0.5.21 \
-    bash -c "pip install --no-deps /tmp/llm_request_energy-0.2.0-py3-none-any.whl && \
+    bash -c "pip install --no-deps /tmp/llm_request_energy-0.2.1-py3-none-any.whl && \
              SGLANG_BUILD_RUST_EXTS=none pip install -q -e python --no-deps && \
              python -m sglang.launch_server --model-path $MODEL \
                  --host 0.0.0.0 --port 30000"
@@ -136,8 +139,10 @@ that produced it.
 - **Prompt sizes.** The client's prompts reach about 2,000-2,500 tokens plus
   `--max-new-tokens`; lower `--max-new-tokens` for models with a small context
   window.
-- **Check failures that are not tracer bugs:** speculative decoding (no owner rows), beam search (member rows dropped),
-  aborted requests (token counts differ). Retracted requests are skipped. On
+- **Unsupported modes fail explicitly:** speculative decoding, beam batches,
+  multimodal inference and PD multiplexing cannot produce trusted traces on this branch.
+  The original checker's expected token counts also do not cover aborted requests.
+  Retracted requests are skipped. On
   very different hardware, `--clock-tolerance-ns` (default 0.2 ms) may need
   loosening; the printed anchor uncertainty is its floor.
 

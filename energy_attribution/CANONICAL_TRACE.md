@@ -4,11 +4,13 @@ This feature branch extends `resource-tracking` at
 `90c8d408466081a030f1f37ace8021182f66d5c3`. Its original
 `tools/step_trace_client.py` and `tools/plot_step_trace.py` are retained unchanged.
 
-Install the matching **llm-request-energy 0.2.0** SDK wheel in the engine
+Install the matching **llm-request-energy 0.2.1** SDK wheel in the engine
 environment. The SDK core has no NVML, Java or experiment-framework dependency;
 Torch is imported only when CUDA tracing is enabled. The wheel is built in the
 independent attribution project; do not assume that this development version is
-already available on PyPI. Normal serving with tracing disabled needs no SDK.
+already available on PyPI. Source, wheels and checksums are published at
+[inference-energy-attributor](https://github.com/hm-green-it-lab/inference-energy-attributor/tree/codex/request-energy-sdk);
+see [installation instructions](INSTALL.md). Normal serving with tracing disabled needs no SDK.
 
 * `SGLANG_ENABLE_STEP_TRACE=1` enables native files in `SGLANG_STEP_TRACE_DIR`.
   A native-only run needs no `REQUEST_ENERGY_*` settings.
@@ -33,6 +35,12 @@ sampling has a separate event pair and the same explicit `logical_step_id`.
 The native envelope spans these constituent intervals and lists their IDs and
 times. It is diagnostic: only canonical constituents enter energy allocation.
 No duplicate event pairs or per-step device synchronization are introduced.
+The ordinary event loops wrap `run_batch` in `launch_scope`; prepare and start
+remain inside `run_batch`, after the existing stream dependency. `sample_scope`
+balances deferred sampling. A failing scope ends only work it actually started,
+preserves the engine exception and marks canonical progress incomplete with an
+explicit producer error. Duplicate or missing begins cannot create a false end
+event. The engine never repairs a failed batch into a trusted observation.
 Initial GPU/RAW-clock anchoring remains explicit; later anchors are asynchronous
 and idle-gated. Bracket uncertainty and modeled drift are retained.
 
@@ -59,8 +67,12 @@ python -m pytest energy_attribution/tests/test_dual_trace.py
 The native checker has profile-specific token-count expectations, including a
 trailing discarded decode under ordinary overlap. Cancellation, speculative
 work and retraction must not be judged using that rule indiscriminately.
-Speculation, beams, multimodal/SSM, offloading, disaggregation, DP and PP are
-outside the trusted initial profile. The processor owns NVML/RAPL acquisition,
+Speculation, PD multiplexing/role switching, unified memory, multimodal models,
+hybrid SSM/SWA, diffusion, disaggregation, DP and PP are rejected at tracer
+initialization. Beam, multimodal and unsupported forward-mode batches are also
+rejected before snapshots or lifecycle holds. These guards apply only with
+tracing enabled. Other offloaded or distributed configurations remain outside
+the trusted profile. The processor owns NVML/RAPL acquisition,
 energy policies, conservation and live/replay; engines never calculate joules.
 
 Native serving verification and its limits are recorded in [VALIDATION.md](VALIDATION.md)

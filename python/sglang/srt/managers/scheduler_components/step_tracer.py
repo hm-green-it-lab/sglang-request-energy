@@ -12,6 +12,7 @@ import json
 import os
 import threading
 import uuid
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -69,6 +70,12 @@ class StepSnapshot:
 
 
 class NoopStepTracer:
+    def launch_scope(self, batch):
+        return nullcontext()
+
+    def sample_scope(self, batch):
+        return nullcontext()
+
     def prepare(self, batch):
         pass
 
@@ -105,13 +112,22 @@ class NoopStepTracer:
 
 class SchedulerStepTracer:
     def __init__(self, *, gpu_id, enable_overlap, forward_stream, supported_profile):
-        from request_energy import clock
-        from request_energy.instrumentation import CudaStepTracer, LifecycleTracer
-        from request_energy.trace import TraceWriter
+        try:
+            from request_energy import clock
+            from request_energy.instrumentation import CudaStepTracer, LifecycleTracer
+            from request_energy.trace import TraceWriter
+        except ImportError as error:
+            raise RuntimeError(
+                "Tracing requires llm-request-energy 0.2.1 in the engine environment; "
+                "install it from https://github.com/hm-green-it-lab/inference-energy-attributor"
+            ) from error
+        if not hasattr(LifecycleTracer, "fail"):
+            raise RuntimeError("Tracing requires llm-request-energy >= 0.2.1; upgrade the SDK")
 
         self.clock = clock
         self._lock = threading.RLock()
         self._idle, self._closed = True, False
+        self._failure = None
         self.prepared, self.recompute_ranges = {}, {}
         self.known = set()
         self.native = self.lifecycle = None
@@ -136,13 +152,10 @@ class SchedulerStepTracer:
             directory = Path(envs.SGLANG_STEP_TRACE_DIR.get())
             if (
                 canonical
-                and directory.resolve()
-                == Path(os.environ["REQUEST_ENERGY_TRACE_DIR"]).resolve()
+                and directory.resolve() == Path(os.environ["REQUEST_ENERGY_TRACE_DIR"]).resolve()
             ):
                 raise RuntimeError("Native and canonical trace directories must differ")
-            rank = (
-                f"dp{parallel.dp_rank or 0}_tp{parallel.tp_rank}_pp{parallel.pp_rank}"
-            )
+            rank = f"dp{parallel.dp_rank or 0}_tp{parallel.tp_rank}_pp{parallel.pp_rank}"
             name = f"step_trace.{rank}.{os.getpid()}.{uuid.uuid4().hex[:8]}"
             self.path = directory / (name + ".jsonl")
             self.health_path = directory / (name + ".health.json")
@@ -207,11 +220,18 @@ class SchedulerStepTracer:
         self.recompute_ranges.pop(req.rid, None)
 
     def prepare(self, batch):
+        # Reject before creating holds/snapshots: ownership flags alone cannot
+        # make a path with no matching GPU start/end safe to trace.
+        owners, supported = _snapshot_native_owners(batch)
+        if not supported:
+            raise RuntimeError(
+                "Tracing requires dense text EXTEND/MIXED/DECODE batches; "
+                "speculation, beams, multimodal and other forward modes are unsupported"
+            )
         if self.device.health()["error"]:
             raise RuntimeError("GPU trace resolver failed")
         if self.lifecycle:
             self.lifecycle.hold(str(batch.forward_iter))
-        owners, supported = _snapshot_native_owners(batch)
         updated = []
         for owner in owners:
             rid = owner.rid
@@ -220,9 +240,7 @@ class SchedulerStepTracer:
                 self.known.add(rid)
             before, end = owner.context_len - owner.selected_tokens, owner.context_len
             ranges = self.recompute_ranges.get(rid, [])
-            repeated = sum(
-                max(0, min(end, right) - max(before, left)) for left, right in ranges
-            )
+            repeated = sum(max(0, min(end, right) - max(before, left)) for left, right in ranges)
             merged = []
             for left, right in sorted([*ranges, (before, end)]):
                 if merged and left <= merged[-1][1]:
@@ -250,13 +268,60 @@ class SchedulerStepTracer:
                 "intervals": {},
                 "result_ns": None,
                 "launch_end_ns": None,
+                "started": set(),
+                "ended": set(),
             }
+
+    def _fail_scope(self, error):
+        # Exception messages can contain user data; retain only the class name.
+        self._failure = type(error).__name__
+        if self.lifecycle:
+            try:
+                self.lifecycle.fail("engine_execution_scope_failed:" + self._failure)
+            except RuntimeError:
+                # A broken writer is already observable; preserve engine errors.
+                pass
+
+    @contextmanager
+    def _execution_scope(self, batch, work_kind, *, begin):
+        previous_step = getattr(batch, "forward_iter", None)
+        try:
+            if begin:
+                self._begin(batch, work_kind)
+            yield
+            self._end(batch, work_kind)
+        except BaseException as error:
+            self._fail_scope(error)
+            with self._lock:
+                entry = self.prepared.get(getattr(batch, "forward_iter", None))
+                owned = begin or getattr(batch, "forward_iter", None) != previous_step
+                needs_end = (
+                    owned
+                    and entry is not None
+                    and work_kind in entry["started"]
+                    and work_kind not in entry["ended"]
+                )
+            if needs_end:
+                try:
+                    self._end(batch, work_kind)
+                except BaseException as end_error:
+                    error.add_note("Trace end also failed: " + type(end_error).__name__)
+            raise
+
+    def launch_scope(self, batch):
+        # prepare/start run inside run_batch; end stays at its outer boundary.
+        return self._execution_scope(batch, "forward", begin=False)
+
+    def sample_scope(self, batch):
+        return self._execution_scope(batch, "sampling", begin=True)
 
     def _begin(self, batch, work_kind):
         from request_energy.instrumentation import sampling_owners
 
         with self._lock:
             entry = self.prepared[batch.forward_iter]
+            if work_kind in entry["started"]:
+                raise RuntimeError("Duplicate trace execution begin: " + work_kind)
             entry["expected"].add(work_kind)
             snapshot = entry["snapshot"]
             owners = [o.canonical() for o in snapshot.owners]
@@ -272,20 +337,34 @@ class SchedulerStepTracer:
             work_kind=work_kind,
             logical_step_id=str(snapshot.step_id),
         )
+        with self._lock:
+            entry["started"].add(work_kind)
+
+    def _end(self, batch, work_kind):
+        with self._lock:
+            entry = self.prepared.get(getattr(batch, "forward_iter", None))
+            if entry is None or work_kind not in entry["started"]:
+                raise RuntimeError("Trace execution end without begin: " + work_kind)
+            if work_kind in entry["ended"]:
+                raise RuntimeError("Duplicate trace execution end: " + work_kind)
+            entry["ended"].add(work_kind)
+        # Keep a reference: the resolver may retire the prepared entry here.
+        self.device.end(f"{batch.forward_iter}:{work_kind}", stream=self.stream)
+        if work_kind == "forward":
+            with self._lock:
+                entry["launch_end_ns"] = self.clock.now_ns()
 
     def on_launch_begin(self, batch):
         self._begin(batch, "forward")
 
     def on_launch_end(self, batch):
-        self.device.end(f"{batch.forward_iter}:forward", stream=self.stream)
-        with self._lock:
-            self.prepared[batch.forward_iter]["launch_end_ns"] = self.clock.now_ns()
+        self._end(batch, "forward")
 
     def on_sample_begin(self, batch):
         self._begin(batch, "sampling")
 
     def on_sample_end(self, batch):
-        self.device.end(f"{batch.forward_iter}:sampling", stream=self.stream)
+        self._end(batch, "sampling")
 
     def on_delayed_sample(self, batch):
         # Actual deferred work has a sampling pair; no duplicate end event.
@@ -328,9 +407,7 @@ class SchedulerStepTracer:
                 "prefill_tokens": sum(o.selected_tokens for o in prefill),
                 "decode_tokens": sum(o.selected_tokens for o in decode),
                 "cached_tokens": sum(o.cached_tokens for o in prefill),
-                "kv_read_tokens": sum(
-                    o.context_len - o.selected_tokens for o in owners
-                ),
+                "kv_read_tokens": sum(o.context_len - o.selected_tokens for o in owners),
                 "overlap_enabled": self.enable_overlap,
                 "owners_traced": s.owners_traced,
                 "execution_intervals": [
@@ -395,9 +472,11 @@ class SchedulerStepTracer:
                         outstanding_steps=len(self.prepared),
                         resolver=self.device.health(),
                         complete=not self.prepared
+                        and self._failure is None
                         and not self.device.health()["error"]
                         and not health["error"]
                         and not health["dropped_records"],
+                        execution_failure=self._failure,
                     )
                     self.health_path.write_text(json.dumps(health) + "\n")
 
@@ -416,9 +495,7 @@ def _snapshot_native_owners(batch):
             return (), False
         rows = [
             (r, "decode", 1, int(n), 0, False)
-            for r, n in zip(
-                batch.reqs, batch.seq_lens_cpu[: len(batch.reqs)].tolist(), strict=True
-            )
+            for r, n in zip(batch.reqs, batch.seq_lens_cpu[: len(batch.reqs)].tolist(), strict=True)
         ]
     elif batch.forward_mode in (ForwardMode.EXTEND, ForwardMode.MIXED):
         decode_ids = {id(r) for r in batch.decoding_reqs or []}
@@ -431,9 +508,7 @@ def _snapshot_native_owners(batch):
                 0 if id(r) in decode_ids else int(p),
                 id(r) not in decode_ids and r is batch.chunked_req,
             )
-            for r, p, n in zip(
-                batch.reqs, batch.prefix_lens, batch.extend_lens, strict=True
-            )
+            for r, p, n in zip(batch.reqs, batch.prefix_lens, batch.extend_lens, strict=True)
         ]
     else:
         return (), False
@@ -457,13 +532,8 @@ def _snapshot_owners(batch):
     return [o.canonical() for o in owners], supported
 
 
-def create_step_tracer(
-    *, gpu_id, device, enable_overlap, forward_stream, supported_profile=True
-):
-    if not (
-        envs.SGLANG_ENABLE_STEP_TRACE.get()
-        or os.environ.get("REQUEST_ENERGY_TRACE_DIR")
-    ):
+def create_step_tracer(*, gpu_id, device, enable_overlap, forward_stream, supported_profile=True):
+    if not (envs.SGLANG_ENABLE_STEP_TRACE.get() or os.environ.get("REQUEST_ENERGY_TRACE_DIR")):
         return NoopStepTracer()
     parallel = get_parallel()
     if (
@@ -472,9 +542,7 @@ def create_step_tracer(
         or parallel.pp_size != 1
         or getattr(parallel, "dp_size", 1) > 1
     ):
-        raise RuntimeError(
-            "Tracing requires supported single-host CUDA text generation"
-        )
+        raise RuntimeError("Tracing requires supported single-host CUDA text generation")
     return SchedulerStepTracer(
         gpu_id=gpu_id,
         enable_overlap=enable_overlap,

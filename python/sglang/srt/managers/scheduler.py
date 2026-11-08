@@ -1928,8 +1928,8 @@ class Scheduler(
 
             # Launch the current batch
             if batch:
-                result = self.run_batch(batch)
-                self.step_tracer.on_launch_end(batch)
+                with self.step_tracer.launch_scope(batch):
+                    result = self.run_batch(batch)
                 self.process_batch_result(batch, result)
             else:
                 # When the server is idle, do self-check and re-init some states.
@@ -1990,8 +1990,8 @@ class Scheduler(
 
             # Launch the current batch
             if batch:
-                batch_result = self.run_batch(batch)
-                self.step_tracer.on_launch_end(batch)
+                with self.step_tracer.launch_scope(batch):
+                    batch_result = self.run_batch(batch)
                 # Fence result processing behind this forward's shared reads.
                 self._apply_war_barrier()
                 self.result_queue.append((batch.copy(), batch_result))
@@ -2534,6 +2534,14 @@ class Scheduler(
                 and not self.enable_hierarchical_cache
                 and not self.enable_lmcache
                 and not self.enable_unified_cache_external_linker
+                and self.spec_algorithm.is_none()
+                and not self.enable_pdmux
+                and not self.enable_unified_memory
+                and not self.server_args.enable_pd_role_switch
+                and not self.model_config.is_multimodal
+                and not self.is_hybrid_ssm
+                and not self.is_hybrid_swa
+                and self.dllm_config is None
             ),
         )
 
@@ -4764,9 +4772,8 @@ class Scheduler(
 
         with self.forward_stream_ctx:
             self.forward_stream.wait_stream(self.schedule_stream)
-            self.step_tracer.on_sample_begin(cur_batch)
-            _batch_result = batch_result.delay_sample_func()
-            self.step_tracer.on_sample_end(cur_batch)
+            with self.step_tracer.sample_scope(cur_batch):
+                _batch_result = batch_result.delay_sample_func()
             assert _batch_result is batch_result
             # Delay-sample is non-spec only; relays the sampled bonus tokens.
             self._relay_forward_payload(
