@@ -79,7 +79,9 @@ def compare(native_path, canonical_paths):
                     "phase": "shared" if shared else n["phase"],
                     "computed_tokens": 0 if shared else n["selected_tokens"],
                     "context_tokens": n["context_len"],
-                    "cache_reused_tokens": n["cached_tokens"],
+                    # Traces written before prior_prefix_tokens existed lack it.
+                    "cache_reused_tokens": n["cached_tokens"]
+                    - n.get("prior_prefix_tokens", 0),
                     "radix_cache_hits_total": n["req_cached_tokens"],
                     "retraction_count": n["retraction_count"],
                     "is_chunked": n["is_chunked"],

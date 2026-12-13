@@ -34,6 +34,9 @@ class OwnerSnapshot:
     is_chunked: bool
     retraction_count: int
     recompute_tokens: int = 0
+    # Part of cached_tokens this request already held in an earlier step: its
+    # own earlier chunks, or a cache hit already counted in an earlier chunk.
+    prior_prefix_tokens: int = 0
 
     def native(self, step_id):
         return {"kind": "owner", "step_id": step_id, **asdict(self)}
@@ -48,7 +51,9 @@ class OwnerSnapshot:
             "decode_tokens": n if self.phase == "decode" else 0,
             "context_tokens": self.context_len,
             "recompute_tokens": self.recompute_tokens,
-            "cache_reused_tokens": self.cached_tokens,
+            # New reuse of others' work in this step; cached_tokens also counts
+            # what this request held from earlier steps.
+            "cache_reused_tokens": self.cached_tokens - self.prior_prefix_tokens,
             "radix_cache_hits_total": self.req_cached_tokens,
             "retraction_count": self.retraction_count,
             "is_chunked": self.is_chunked,
@@ -241,6 +246,13 @@ class SchedulerStepTracer:
             before, end = owner.context_len - owner.selected_tokens, owner.context_len
             ranges = self.recompute_ranges.get(rid, [])
             repeated = sum(max(0, min(end, right) - max(before, left)) for left, right in ranges)
+            # The cached prefix is [before - cached, before). The request held
+            # [0, held) in earlier steps: cache hits start at 0 and its own
+            # chunks follow on contiguously, so held is the furthest it computed.
+            # That part is not new reuse (SGLang's own counter agrees).
+            prefix = before - owner.cached_tokens
+            held = max((right for _, right in ranges), default=0)
+            prior_prefix = max(0, min(before, held) - prefix)
             merged = []
             for left, right in sorted([*ranges, (before, end)]):
                 if merged and left <= merged[-1][1]:
@@ -248,7 +260,9 @@ class SchedulerStepTracer:
                 else:
                     merged.append((left, right))
             self.recompute_ranges[rid] = merged
-            updated.append(replace(owner, recompute_tokens=repeated))
+            updated.append(
+                replace(owner, recompute_tokens=repeated, prior_prefix_tokens=prior_prefix)
+            )
         snapshot = StepSnapshot(
             batch.forward_iter,
             batch.forward_mode.name,

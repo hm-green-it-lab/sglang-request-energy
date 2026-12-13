@@ -117,6 +117,7 @@ A step is one execution of the model over a batch.
 | `selected_tokens` | New tokens computed for this request in this step: the chunk size for prefill, always 1 for decode. |
 | `context_len` | KV length after the step (earlier tokens + new ones). `context_len - selected_tokens` is what attention read. |
 | `cached_tokens` | Prefix tokens reused in this step instead of recomputed: radix-cache hits, or earlier chunks of a chunked prefill. |
+| `prior_prefix_tokens` | Part of `cached_tokens` this request already held in an earlier step: its own earlier chunks, or a radix-cache hit already counted for an earlier chunk. `cached_tokens - prior_prefix_tokens` is the work newly reused from other requests in this step; the canonical trace reports that as `cache_reused_tokens`. |
 | `req_cached_tokens` | Running total of the request's radix-cache hits. |
 | `is_chunked` | `true` if the prompt is too long for one step and this is not its last chunk. |
 | `retraction_count` | How often the request was evicted for memory and recomputed. Non-zero means some prefill work was repeated. |
