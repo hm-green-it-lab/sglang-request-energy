@@ -25,6 +25,10 @@ see [installation instructions](INSTALL.md). Normal serving with tracing disable
 
 One immutable CPU snapshot supplies both ownership representations. It preserves
 prefix reuse, chunk boundaries, retraction counts and executed recomputation.
+Canonical `cache_reused_tokens` counts only tokens newly reused from other
+requests, and `prefix_sources` names who computed them; prefix-cache evictions
+and a provenance summary are `marker` records in the lifecycle file. See
+[Prefix provenance](docs/step_trace.md#prefix-provenance).
 Native `kv_read_tokens` remains the original context-minus-selected proxy;
 canonical `kv_read_token_pairs` includes its explicit triangular term. Neither
 is measured memory traffic.

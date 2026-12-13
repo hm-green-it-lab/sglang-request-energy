@@ -106,6 +106,7 @@ A step is one execution of the model over a batch.
 | `cached_tokens` | Prefix tokens the prefilling requests reused instead of recomputing. |
 | `kv_read_tokens` | Earlier KV-cache tokens read by attention, summed over all requests (the "context" work, as opposed to new tokens). |
 | `overlap_enabled` | Whether the overlap scheduler was on. |
+| `evicted_tokens` | Tokens the prefix cache evicted since the previous step was prepared. Non-zero means a builder in `prefix_sources` may be stale (see below). |
 | `owners_traced` | `false` = unsupported mode; the step has no `owner` rows. |
 
 ### `owner` (one per request per step)
@@ -118,6 +119,7 @@ A step is one execution of the model over a batch.
 | `context_len` | KV length after the step (earlier tokens + new ones). `context_len - selected_tokens` is what attention read. |
 | `cached_tokens` | Prefix tokens reused in this step instead of recomputed: radix-cache hits, or earlier chunks of a chunked prefill. |
 | `prior_prefix_tokens` | Part of `cached_tokens` this request already held in an earlier step: its own earlier chunks, or a radix-cache hit already counted for an earlier chunk. `cached_tokens - prior_prefix_tokens` is the work newly reused from other requests in this step; the canonical trace reports that as `cache_reused_tokens`. |
+| `prefix_sources` | Who computed the newly reused tokens: `[[builder_rid, tokens], ...]` in prompt order, summing to `cached_tokens - prior_prefix_tokens`. `builder_rid` is `null` when the tracer does not know (see "Prefix provenance"). Empty for decode rows. |
 | `req_cached_tokens` | Running total of the request's radix-cache hits. |
 | `is_chunked` | `true` if the prompt is too long for one step and this is not its last chunk. |
 | `retraction_count` | How often the request was evicted for memory and recomputed. Non-zero means some prefill work was repeated. |
@@ -135,6 +137,43 @@ Two requests ran in one pass for 22.4 ms of GPU time. One request prefilled 787
 new tokens and the other decoded one token. Together, attention read 909 earlier
 KV tokens. The step's two `owner` rows (`step_id: 31`) give the per-request
 split, which is the input for attributing that step's energy.
+
+### Prefix provenance
+
+The radix cache reports how many tokens a request reused, not whose
+computation they came from. The tracer keeps its own index for that
+([`prefix_provenance.py`](../../python/sglang/srt/managers/scheduler_components/prefix_provenance.py)):
+a radix tree over token ids that records which request computed each token
+first. Storing the builder in the cache's own nodes would mean changing the
+Rust TreeCore, which is what serves by default.
+
+- At each prefill step the tracer looks up the builders of the newly reused
+  tokens, then records the request as builder of the tokens it computes.
+- When a request finishes, its output tokens are recorded. SGLang caches them
+  then, and under the overlap scheduler output ids are only final then.
+- Entries are kept apart by `extra_key` and `cache_salt`, as the cache does.
+- `flush_cache` resets the index along with the cache.
+
+It mirrors the cache's matching rule (a token's KV depends on exactly the
+tokens before it), not its memory policy. Known limits:
+
+- **First computation wins.** If the cache evicts a prefix and another request
+  computes it again, later reuse is still credited to the first builder. Steps
+  with `evicted_tokens > 0` mark where this can happen; a run without
+  evictions is not affected.
+- **Unknown builders** (`null`) mean tokens the tracer never saw computed, for
+  example from before tracing started. Unexpected `null`s are the first sign
+  that SGLang's caching changed in a way the index does not follow: re-check
+  it when rebasing onto a newer SGLang.
+- Memory grows with the distinct tokens of a run, about 8 bytes per token.
+
+The canonical lifecycle file carries the same information as `marker`
+records, which the attribution processor skips:
+`prefix_cache_evict` (per step with evictions: `logical_step_id`,
+`evicted_tokens`, `evicted_tokens_total`), `prefix_cache_reset`, and at
+shutdown `prefix_provenance_summary` (`prefix_reused_tokens`,
+`prefix_unknown_builder_tokens`, `cache_evicted_tokens`). The native
+`.health.json` repeats the summary under `prefix_provenance`.
 
 ### Things that look odd but are expected
 

@@ -2543,6 +2543,7 @@ class Scheduler(
                 and not self.is_hybrid_swa
                 and self.dllm_config is None
             ),
+            tree_cache=self.tree_cache,
         )
 
     def init_req_max_new_tokens(self, req):
@@ -5230,6 +5231,7 @@ class Scheduler(
             self.cur_batch_for_debug = None
             self.last_batch = None
             self.tree_cache.reset()
+            self.step_tracer.on_cache_reset()
             self.req_to_token_pool.clear()
             self.token_to_kv_pool_allocator.clear()
             self.req_to_token_pool.reset_aux_cache_allocator()

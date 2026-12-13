@@ -17,6 +17,11 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from sglang.srt.environ import envs
+from sglang.srt.managers.scheduler_components.prefix_provenance import (
+    PrefixProvenance,
+    namespace,
+    token_ids,
+)
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.runtime_context import get_parallel
 
@@ -37,6 +42,9 @@ class OwnerSnapshot:
     # Part of cached_tokens this request already held in an earlier step: its
     # own earlier chunks, or a cache hit already counted in an earlier chunk.
     prior_prefix_tokens: int = 0
+    # Who computed the newly reused tokens: ((builder rid or None, tokens), ...),
+    # summing to cached_tokens - prior_prefix_tokens. None = builder unknown.
+    prefix_sources: tuple = ()
 
     def native(self, step_id):
         return {"kind": "owner", "step_id": step_id, **asdict(self)}
@@ -54,6 +62,7 @@ class OwnerSnapshot:
             # New reuse of others' work in this step; cached_tokens also counts
             # what this request held from earlier steps.
             "cache_reused_tokens": self.cached_tokens - self.prior_prefix_tokens,
+            "prefix_sources": [[builder, count] for builder, count in self.prefix_sources],
             "radix_cache_hits_total": self.req_cached_tokens,
             "retraction_count": self.retraction_count,
             "is_chunked": self.is_chunked,
@@ -72,6 +81,8 @@ class StepSnapshot:
     owners: tuple[OwnerSnapshot, ...]
     owners_traced: bool
     host_launch_begin_ns: int
+    # Tokens the prefix cache evicted since the previous step was prepared.
+    evicted_tokens: int = 0
 
 
 class NoopStepTracer:
@@ -105,6 +116,9 @@ class NoopStepTracer:
     def on_idle(self):
         pass
 
+    def on_cache_reset(self):
+        pass
+
     def arrive(self, req, is_retracted=False):
         pass
 
@@ -116,7 +130,9 @@ class NoopStepTracer:
 
 
 class SchedulerStepTracer:
-    def __init__(self, *, gpu_id, enable_overlap, forward_stream, supported_profile):
+    def __init__(
+        self, *, gpu_id, enable_overlap, forward_stream, supported_profile, tree_cache=None
+    ):
         try:
             from request_energy import clock
             from request_energy.instrumentation import CudaStepTracer, LifecycleTracer
@@ -135,6 +151,16 @@ class SchedulerStepTracer:
         self._failure = None
         self.prepared, self.recompute_ranges = {}, {}
         self.known = set()
+        # Prefix provenance and cache eviction. Only the scheduler thread
+        # touches these (prepare/on_result), so they need no lock.
+        self.provenance = PrefixProvenance()
+        self.tree_cache = tree_cache
+        self._evicted_seen = self._evicted_total()
+        self.counters = {
+            "prefix_reused_tokens": 0,
+            "prefix_unknown_builder_tokens": 0,
+            "cache_evicted_tokens": 0,
+        }
         self.native = self.lifecycle = None
         self.enable_overlap = enable_overlap
         self.stream = forward_stream if enable_overlap else None
@@ -210,6 +236,53 @@ class SchedulerStepTracer:
         with self._lock:
             self._native_emit(record)
 
+    def _marker(self, event, **fields):
+        """A canonical marker in the lifecycle file; the processor skips markers.
+
+        Emitted under the lifecycle lock, like its request events, so the
+        timestamp cannot precede a progress promise already written.
+        """
+        lifecycle = self.lifecycle
+        if lifecycle is None:
+            return
+        with lifecycle._lock:
+            lifecycle.writer.emit(
+                {"kind": "marker", "event": event, "time_ns": self.clock.now_ns(), **fields}
+            )
+
+    def _evicted_total(self):
+        return int(getattr(self.tree_cache, "evicted_tokens_total", 0) or 0)
+
+    def _take_evicted(self, step_id):
+        """Tokens the prefix cache evicted since the previous step."""
+        total = self._evicted_total()
+        evicted, self._evicted_seen = max(0, total - self._evicted_seen), total
+        if evicted:
+            self.counters["cache_evicted_tokens"] += evicted
+            self._marker(
+                "prefix_cache_evict",
+                logical_step_id=str(step_id),
+                evicted_tokens=evicted,
+                evicted_tokens_total=total,
+            )
+        return evicted
+
+    def _prefix_sources(self, req, start, before, end):
+        """Builders of the newly reused tokens [start, before); then record
+        this request as builder of the tokens it computes now, [before, end)."""
+        seq = token_ids(req)
+        if seq is None:
+            sources = ((None, before - start),) if start < before else ()
+        else:
+            key = namespace(req)
+            sources = self.provenance.sources(key, seq, start, before) if start < before else ()
+            self.provenance.register(key, seq, before, end, req.rid)
+        self.counters["prefix_reused_tokens"] += sum(count for _, count in sources)
+        self.counters["prefix_unknown_builder_tokens"] += sum(
+            count for builder, count in sources if builder is None
+        )
+        return sources
+
     def arrive(self, req, is_retracted=False):
         if self.lifecycle:
             if req.rid not in self.known:
@@ -237,8 +310,10 @@ class SchedulerStepTracer:
             raise RuntimeError("GPU trace resolver failed")
         if self.lifecycle:
             self.lifecycle.hold(str(batch.forward_iter))
+        evicted = self._take_evicted(batch.forward_iter)
         updated = []
-        for owner in owners:
+        # Owners follow batch.reqs order in every supported forward mode.
+        for owner, req in zip(owners, batch.reqs, strict=True):
             rid = owner.rid
             if self.lifecycle:
                 self.lifecycle.admit(rid, client_id=rid)
@@ -253,6 +328,9 @@ class SchedulerStepTracer:
             prefix = before - owner.cached_tokens
             held = max((right for _, right in ranges), default=0)
             prior_prefix = max(0, min(before, held) - prefix)
+            sources = ()
+            if owner.phase == "prefill":
+                sources = self._prefix_sources(req, prefix + prior_prefix, before, end)
             merged = []
             for left, right in sorted([*ranges, (before, end)]):
                 if merged and left <= merged[-1][1]:
@@ -261,7 +339,12 @@ class SchedulerStepTracer:
                     merged.append((left, right))
             self.recompute_ranges[rid] = merged
             updated.append(
-                replace(owner, recompute_tokens=repeated, prior_prefix_tokens=prior_prefix)
+                replace(
+                    owner,
+                    recompute_tokens=repeated,
+                    prior_prefix_tokens=prior_prefix,
+                    prefix_sources=sources,
+                )
             )
         snapshot = StepSnapshot(
             batch.forward_iter,
@@ -270,6 +353,7 @@ class SchedulerStepTracer:
             tuple(updated),
             supported and self.supported_profile,
             self.clock.now_ns(),
+            evicted,
         )
         with self._lock:
             if len(self.prepared) >= 8192 or batch.forward_iter in self.prepared:
@@ -423,6 +507,7 @@ class SchedulerStepTracer:
                 "cached_tokens": sum(o.cached_tokens for o in prefill),
                 "kv_read_tokens": sum(o.context_len - o.selected_tokens for o in owners),
                 "overlap_enabled": self.enable_overlap,
+                "evicted_tokens": s.evicted_tokens,
                 "owners_traced": s.owners_traced,
                 "execution_intervals": [
                     {
@@ -458,7 +543,31 @@ class SchedulerStepTracer:
                         req.rid, "finish", outcome=type(req.finished_reason).__name__
                     )
                     self.known.remove(req.rid)
+                self._register_output(req)
                 self.recompute_ranges.pop(req.rid, None)
+
+    def on_cache_reset(self):
+        """flush_cache emptied the prefix cache: start provenance afresh."""
+        self.provenance = PrefixProvenance()
+        self._evicted_seen = self._evicted_total()
+        self._marker("prefix_cache_reset")
+
+    def _register_output(self, req):
+        """Record a finished request as builder of the tokens it generated.
+
+        SGLang caches a request's output when it finishes, and only then are
+        its output ids final under the overlap scheduler. An abort replaces
+        the prompt with a stub, so aborted requests are skipped.
+        """
+        if type(req.finished_reason).__name__ == "FINISH_ABORT":
+            return
+        ranges = self.recompute_ranges.get(req.rid)
+        seq = token_ids(req)
+        if not ranges or seq is None:
+            return
+        held = max(right for _, right in ranges)
+        if len(seq) >= held:
+            self.provenance.register(namespace(req), seq, 0, held, req.rid)
 
     def on_idle(self):
         with self._lock:
@@ -475,6 +584,13 @@ class SchedulerStepTracer:
             self.device.close()
         finally:
             if self.lifecycle:
+                try:
+                    # Run totals: the share of reused tokens without a known
+                    # builder, and whether eviction could have made a builder
+                    # stale (first computation wins in the provenance index).
+                    self._marker("prefix_provenance_summary", **self.counters)
+                except RuntimeError:
+                    pass  # A failed writer is already reported by its own health.
                 self.lifecycle.close()
             if self.native:
                 try:
@@ -491,6 +607,7 @@ class SchedulerStepTracer:
                         and not health["error"]
                         and not health["dropped_records"],
                         execution_failure=self._failure,
+                        prefix_provenance=dict(self.counters),
                     )
                     self.health_path.write_text(json.dumps(health) + "\n")
 
@@ -546,7 +663,9 @@ def _snapshot_owners(batch):
     return [o.canonical() for o in owners], supported
 
 
-def create_step_tracer(*, gpu_id, device, enable_overlap, forward_stream, supported_profile=True):
+def create_step_tracer(
+    *, gpu_id, device, enable_overlap, forward_stream, supported_profile=True, tree_cache=None
+):
     if not (envs.SGLANG_ENABLE_STEP_TRACE.get() or os.environ.get("REQUEST_ENERGY_TRACE_DIR")):
         return NoopStepTracer()
     parallel = get_parallel()
@@ -562,4 +681,5 @@ def create_step_tracer(*, gpu_id, device, enable_overlap, forward_stream, suppor
         enable_overlap=enable_overlap,
         forward_stream=forward_stream,
         supported_profile=True,
+        tree_cache=tree_cache,
     )

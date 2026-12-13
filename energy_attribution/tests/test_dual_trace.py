@@ -33,7 +33,7 @@ class Mode(Enum):
         return False
 
 
-def make_tracer(tmp_path, monkeypatch):
+def make_tracer(tmp_path, monkeypatch, tree_cache=None):
     """A SchedulerStepTracer with stubbed SGLang modules and a synthetic timer."""
     settings = NS(
         SGLANG_ENABLE_STEP_TRACE=NS(get=lambda: True),
@@ -97,13 +97,22 @@ def make_tracer(tmp_path, monkeypatch):
             pass
 
     monkeypatch.setattr("request_energy.instrumentation.CudaStepTracer", Timer)
+    load(
+        "sglang.srt.managers.scheduler_components.prefix_provenance",
+        ROOT / "python/sglang/srt/managers/scheduler_components/prefix_provenance.py",
+        monkeypatch,
+    )
     adapter = load(
         "energy_fixture_sglang",
         ROOT / "python/sglang/srt/managers/scheduler_components/step_tracer.py",
         monkeypatch,
     )
     return adapter.SchedulerStepTracer(
-        gpu_id=0, enable_overlap=True, forward_stream=None, supported_profile=True
+        gpu_id=0,
+        enable_overlap=True,
+        forward_stream=None,
+        supported_profile=True,
+        tree_cache=tree_cache,
     )
 
 
