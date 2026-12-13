@@ -154,6 +154,12 @@ class SchedulerStepTracer:
         # Prefix provenance and cache eviction. Only the scheduler thread
         # touches these (prepare/on_result), so they need no lock.
         self.provenance = PrefixProvenance()
+        # Per request: how far its prefill is registered as built by it, so
+        # finish registers only the output it generated after that.
+        self.prefilled_to = {}
+        # Last step whose results SGLang has inserted into its prefix cache:
+        # on_result runs after process_batch_result has cached them.
+        self.cached_through = 0
         self.tree_cache = tree_cache
         self._evicted_seen = self._evicted_total()
         self.counters = {
@@ -267,16 +273,23 @@ class SchedulerStepTracer:
             )
         return evicted
 
-    def _prefix_sources(self, req, start, before, end):
+    def _prefix_sources(self, req, start, before, end, step):
         """Builders of the newly reused tokens [start, before); then record
-        this request as builder of the tokens it computes now, [before, end)."""
+        this request as builder of the tokens it computes now, [before, end).
+
+        The request was scheduled with the cache as of cached_through: under
+        the overlap scheduler the previous step's results are not in it yet.
+        """
         seq = token_ids(req)
         if seq is None:
             sources = ((None, before - start),) if start < before else ()
         else:
             key = namespace(req)
             sources = self.provenance.sources(key, seq, start, before) if start < before else ()
-            self.provenance.register(key, seq, before, end, req.rid)
+            self.provenance.register(
+                key, seq, before, end, req.rid, step=step, cached_through=self.cached_through
+            )
+            self.prefilled_to[req.rid] = max(self.prefilled_to.get(req.rid, 0), end)
         self.counters["prefix_reused_tokens"] += sum(count for _, count in sources)
         self.counters["prefix_unknown_builder_tokens"] += sum(
             count for builder, count in sources if builder is None
@@ -296,6 +309,7 @@ class SchedulerStepTracer:
             self.lifecycle.request(req.rid, "cancel", outcome="aborted")
         self.known.discard(req.rid)
         self.recompute_ranges.pop(req.rid, None)
+        self.prefilled_to.pop(req.rid, None)
 
     def prepare(self, batch):
         # Reject before creating holds/snapshots: ownership flags alone cannot
@@ -330,7 +344,9 @@ class SchedulerStepTracer:
             prior_prefix = max(0, min(before, held) - prefix)
             sources = ()
             if owner.phase == "prefill":
-                sources = self._prefix_sources(req, prefix + prior_prefix, before, end)
+                sources = self._prefix_sources(
+                    req, prefix + prior_prefix, before, end, batch.forward_iter
+                )
             merged = []
             for left, right in sorted([*ranges, (before, end)]):
                 if merged and left <= merged[-1][1]:
@@ -536,6 +552,9 @@ class SchedulerStepTracer:
             self._finish_native(batch.forward_iter)
         if self.lifecycle:
             self.lifecycle.release_hold(str(batch.forward_iter))
+        # process_batch_result has inserted this step's prompts and finished
+        # outputs into the prefix cache by now.
+        self.cached_through = max(self.cached_through, batch.forward_iter)
         for req in requests:
             if req.finished():
                 if self.lifecycle and req.rid in self.known:
@@ -545,10 +564,12 @@ class SchedulerStepTracer:
                     self.known.remove(req.rid)
                 self._register_output(req)
                 self.recompute_ranges.pop(req.rid, None)
+                self.prefilled_to.pop(req.rid, None)
 
     def on_cache_reset(self):
         """flush_cache emptied the prefix cache: start provenance afresh."""
         self.provenance = PrefixProvenance()
+        self.prefilled_to.clear()
         self._evicted_seen = self._evicted_total()
         self._marker("prefix_cache_reset")
 
@@ -556,8 +577,11 @@ class SchedulerStepTracer:
         """Record a finished request as builder of the tokens it generated.
 
         SGLang caches a request's output when it finishes, and only then are
-        its output ids final under the overlap scheduler. An abort replaces
-        the prompt with a stub, so aborted requests are skipped.
+        its output ids final under the overlap scheduler. Only the decoded
+        part is registered: its prefill tokens were registered when computed,
+        and registering them again would take them back from a request that
+        recomputed them since. An abort replaces the prompt with a stub, so
+        aborted requests are skipped.
         """
         if type(req.finished_reason).__name__ == "FINISH_ABORT":
             return
@@ -566,8 +590,14 @@ class SchedulerStepTracer:
         if not ranges or seq is None:
             return
         held = max(right for _, right in ranges)
-        if len(seq) >= held:
-            self.provenance.register(namespace(req), seq, 0, held, req.rid)
+        decoded_from = self.prefilled_to.get(req.rid, 0)
+        if decoded_from < held <= len(seq):
+            # Cached by now (this runs in on_result), so a later request that
+            # computes these tokens again means they were evicted.
+            step = self.cached_through
+            self.provenance.register(
+                namespace(req), seq, decoded_from, held, req.rid, step=step, cached_through=step
+            )
 
     def on_idle(self):
         with self._lock:

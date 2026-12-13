@@ -32,16 +32,38 @@ def test_index_names_builders_of_each_piece(monkeypatch):
     assert index.sources("ns", seq(1, 2, 3, 4, 5, 6, 7), 2, 5) == (("a", 2), ("b", 1))
 
 
-def test_index_splits_on_divergence_and_keeps_first_builder(monkeypatch):
+def test_index_splits_on_divergence_and_last_computation_wins(monkeypatch):
     index = provenance_module(monkeypatch).PrefixProvenance()
     index.register("ns", seq(1, 2, 3, 4), 0, 4, "a")
     # b shares 1 2, then diverges; it is builder of 9 9 only.
     index.register("ns", seq(1, 2, 9, 9), 2, 4, "b")
     assert index.sources("ns", seq(1, 2, 3, 4), 0, 4) == (("a", 4),)
     assert index.sources("ns", seq(1, 2, 9, 9), 0, 4) == (("a", 2), ("b", 2))
-    # c recomputes a's tokens (say after an eviction): a stays the builder.
+    # c recomputes a's tokens: the cache had evicted them, c's copy is used now.
     index.register("ns", seq(1, 2, 3, 4), 0, 4, "c")
-    assert index.sources("ns", seq(1, 2, 3, 4), 0, 4) == (("a", 4),)
+    assert index.sources("ns", seq(1, 2, 3, 4), 0, 4) == (("c", 4),)
+    # b's branch hangs below the recomputed 1 2 and keeps its builder.
+    assert index.sources("ns", seq(1, 2, 9, 9), 0, 4) == (("c", 2), ("b", 2))
+
+
+def test_index_keeps_builder_of_a_duplicate_not_yet_cached(monkeypatch):
+    index = provenance_module(monkeypatch).PrefixProvenance()
+    index.register("ns", seq(1, 2, 3), 0, 3, "a", step=5, cached_through=4)
+    # b computes the same tokens before step 5's result is cached: duplicate.
+    index.register("ns", seq(1, 2, 3), 0, 3, "b", step=6, cached_through=4)
+    assert index.sources("ns", seq(1, 2, 3), 0, 3) == (("a", 3),)
+    # c computes them after step 5 was cached: a's copy was evicted.
+    index.register("ns", seq(1, 2, 3), 0, 3, "c", step=8, cached_through=6)
+    assert index.sources("ns", seq(1, 2, 3), 0, 3) == (("c", 3),)
+
+
+def test_index_overwrites_only_the_computed_range(monkeypatch):
+    index = provenance_module(monkeypatch).PrefixProvenance()
+    index.register("ns", seq(*range(10)), 0, 10, "a")
+    # d reused 0..3, then recomputed 3..7 (evicted), and diverges after 7.
+    index.register("ns", seq(*range(7), 99), 3, 8, "d")
+    assert index.sources("ns", seq(*range(10)), 0, 10) == (("a", 3), ("d", 4), ("a", 3))
+    assert index.sources("ns", seq(*range(7), 99), 0, 8) == (("a", 3), ("d", 5))
 
 
 def test_index_reports_unknown_tokens_and_keeps_namespaces_apart(monkeypatch):
@@ -131,6 +153,74 @@ def test_chunked_builder_is_credited_and_hit_not_repeated(tmp_path, monkeypatch)
     c = request("c", list(range(100, 110)) + list(range(200, 212)) + [7], cached=22)
     tracer.prepare(extend_batch(4, c, prefix_len=22, extend_len=1, chunked=False))
     assert owner(tracer, 4)["prefix_sources"] == [["a", 10], ["b", 12]]
+
+
+def test_recomputation_after_eviction_credits_the_recomputing_request(
+    tmp_path, monkeypatch
+):
+    # The main-0243 pattern: a long prefix built by an old conversation is
+    # evicted, a new first call recomputes it, its follow-ups reuse that copy.
+    tracer = make_tracer(tmp_path, monkeypatch)
+    shared = list(range(100, 120))
+    old = request("old.c1", shared + [1])
+    tracer.prepare(extend_batch(1, old, prefix_len=0, extend_len=21, chunked=False))
+    finish(tracer, 1, old, [2, 3])
+
+    # Only 5 of the 20 shared tokens are still cached: new.c1 computes 15.
+    c1 = request("new.c1", shared + [7], cached=5)
+    tracer.prepare(extend_batch(2, c1, prefix_len=5, extend_len=16, chunked=False))
+    assert owner(tracer, 2)["prefix_sources"] == [["old.c1", 5]]
+    finish(tracer, 2, c1, [8, 9])
+
+    c2 = request("new.c2", shared + [7, 8, 9, 10], cached=22)
+    tracer.prepare(extend_batch(3, c2, prefix_len=22, extend_len=2, chunked=False))
+    assert owner(tracer, 3)["prefix_sources"] == [["old.c1", 5], ["new.c1", 17]]
+
+
+def test_same_step_duplicates_credit_the_first_in_batch_order(tmp_path, monkeypatch):
+    # main-0003.c1 and main-0004.c1 on the A100: both computed the shared
+    # system prompt in one step. SGLang inserts results in batch order and
+    # keeps the first copy.
+    tracer = make_tracer(tmp_path, monkeypatch)
+    system = list(range(100, 110))
+    first, second = request("first", system + [1]), request("second", system + [2])
+    batch = NS(
+        forward_iter=1,
+        forward_mode=Mode.EXTEND,
+        reqs=[first, second],
+        spec_algorithm=NS(is_none=lambda: True),
+        beam_tail=None,
+        prefix_lens=[0, 0],
+        extend_lens=[11, 11],
+        decoding_reqs=[],
+        chunked_req=None,
+    )
+    tracer.prepare(batch)
+    # Under the overlap scheduler the next step is prepared before step 1's
+    # result is cached, so a third copy computed there is a duplicate too.
+    third = request("third", system + [3])
+    tracer.prepare(extend_batch(2, third, prefix_len=0, extend_len=11, chunked=False))
+    tracer.on_result(NS(forward_iter=1))
+    tracer.on_result(NS(forward_iter=2))
+
+    later = request("later", system + [4], cached=10)
+    tracer.prepare(extend_batch(3, later, prefix_len=10, extend_len=1, chunked=False))
+    assert owner(tracer, 3)["prefix_sources"] == [["first", 10]]
+
+
+def test_finish_registers_only_the_output(tmp_path, monkeypatch):
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", range(10))
+    tracer.prepare(extend_batch(1, a, prefix_len=0, extend_len=10, chunked=False))
+    tracer.on_result(NS(forward_iter=1))  # a's prompt is cached, a decodes on.
+    # Before a finishes, b recomputes a's prompt (it was evicted meanwhile).
+    b = request("b", list(range(10)) + [50])
+    tracer.prepare(extend_batch(2, b, prefix_len=0, extend_len=11, chunked=False))
+    finish(tracer, 1, a, [20, 21, 22])
+    # a's finish adds its output but leaves b as builder of the prompt.
+    tokens = array("q", list(range(10)) + [20, 21])
+    no_salt = (None, None)  # extra_key, cache_salt
+    assert tracer.provenance.sources(no_salt, tokens, 0, 12) == (("b", 10), ("a", 2))
 
 
 def test_unknown_builders_are_counted(tmp_path, monkeypatch):

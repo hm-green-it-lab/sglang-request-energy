@@ -5,11 +5,18 @@ computation they came from. Attribution rules that charge a shared prefix
 to its builder, or split it among its users, need that. Storing the builder
 in the cache's own nodes would mean changing the Rust TreeCore, so the step
 tracer keeps this shadow index instead: a radix tree over token ids that
-records, for each token position, the request that computed it first.
+records, for each token position, the request whose computation of it the
+cache holds.
+
+The engine computes only tokens its cache does not hold. So a request that
+computes tokens the index already credited, after that computation had been
+cached, means the earlier copy was evicted: the new request takes over, and
+later hits reuse its copy. Two requests computing the same tokens before
+either is cached (in the same step, or adjacent steps under the overlap
+scheduler) are duplicates: the cache keeps the copy inserted first, so the
+first registered builder stays.
 
 Limits, by design:
-- First computation wins. If the cache evicts a prefix and another request
-  computes it again, later reuse is still credited to the first builder.
 - It only knows what the tracer saw. Tokens cached before tracing started,
   or never registered, are reported with builder None.
 - It never forgets: memory grows with the distinct tokens of a run (8 bytes
@@ -23,12 +30,14 @@ from collections.abc import Hashable
 
 
 class _Node:
-    __slots__ = ("builder", "children", "tokens")
+    __slots__ = ("builder", "children", "step", "tokens")
 
-    def __init__(self, tokens: array, builder: str | None):
+    def __init__(self, tokens: array, builder: str | None, step: int | None = None):
         self.children: dict[int, _Node] = {}
         self.tokens = tokens
         self.builder = builder
+        # Step whose computation produced these tokens; None if unknown.
+        self.step = step
 
 
 def _common_length(segment: array, seq: array, pos: int) -> int:
@@ -82,31 +91,62 @@ class PrefixProvenance:
         return tuple((builder, count) for builder, count in runs)
 
     def register(
-        self, namespace: Hashable, seq: array, start: int, end: int, builder: str
+        self,
+        namespace: Hashable,
+        seq: array,
+        start: int,
+        end: int,
+        builder: str,
+        step: int | None = None,
+        cached_through: int | None = None,
     ) -> None:
-        """Record that builder computed positions [start, end) of seq.
+        """Record that builder computed positions [start, end) of seq in step.
 
-        Positions already known keep their first builder. Unknown positions
-        before start get builder None: someone computed them, but not here.
+        `cached_through` is the last step whose results were in the cache
+        when this request was scheduled. A known position is taken over only
+        if its recorded computation was cached by then: the engine computes
+        only what its cache does not hold, so recomputing cached tokens means
+        that copy was evicted, and later hits use the new one. A computation
+        not yet cached (same step, or the previous one under the overlap
+        scheduler) is a duplicate instead; the cache keeps the copy inserted
+        first, so its builder stays. Without step information the new
+        builder always takes over.
+
+        Positions before start keep their builder; unknown ones get None
+        (someone computed them, but not where the tracer saw it).
         """
+
+        def takes_over(node: _Node) -> bool:
+            if step is None or cached_through is None or node.step is None:
+                return True
+            return node.step <= cached_through
         end = min(end, len(seq))
         node, pos = self._root(namespace), 0
         while pos < end:
             child = node.children.get(seq[pos])
             if child is None:
                 break
-            matched = _common_length(child.tokens, seq, pos)
-            if matched < len(child.tokens):
-                # Split so the shared part becomes its own node.
-                head = _Node(child.tokens[:matched], child.builder)
-                child.tokens = child.tokens[matched:]
+            # Walk the shared part, cut at start and end so that every node
+            # lies either inside [start, end) or outside it.
+            cut = _common_length(child.tokens, seq, pos)
+            for bound in (start, end):
+                if pos < bound < pos + cut:
+                    cut = bound - pos
+            if cut < len(child.tokens):
+                head = _Node(child.tokens[:cut], child.builder, child.step)
+                child.tokens = child.tokens[cut:]
                 head.children[child.tokens[0]] = child
                 node.children[seq[pos]] = head
                 child = head
-            node, pos = child, pos + matched
-        for left, right, who in ((pos, start, None), (max(pos, start), end, builder)):
+            if start <= pos and pos + cut <= end and takes_over(child):
+                child.builder, child.step = builder, step
+            node, pos = child, pos + cut
+        for left, right, who, when in (
+            (pos, start, None, None),
+            (max(pos, start), end, builder, step),
+        ):
             if left < right:
-                child = _Node(seq[left:right], who)
+                child = _Node(seq[left:right], who, when)
                 node.children[seq[left]] = child
                 node = child
 

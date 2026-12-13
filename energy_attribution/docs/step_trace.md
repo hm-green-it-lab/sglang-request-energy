@@ -143,9 +143,9 @@ split, which is the input for attributing that step's energy.
 The radix cache reports how many tokens a request reused, not whose
 computation they came from. The tracer keeps its own index for that
 ([`prefix_provenance.py`](../../python/sglang/srt/managers/scheduler_components/prefix_provenance.py)):
-a radix tree over token ids that records which request computed each token
-first. Storing the builder in the cache's own nodes would mean changing the
-Rust TreeCore, which is what serves by default.
+a radix tree over token ids that records, for each token, the request whose
+computation of it the cache holds. Storing the builder in the cache's own
+nodes would mean changing the Rust TreeCore, which is what serves by default.
 
 - At each prefill step the tracer looks up the builders of the newly reused
   tokens, then records the request as builder of the tokens it computes.
@@ -154,13 +154,34 @@ Rust TreeCore, which is what serves by default.
 - Entries are kept apart by `extra_key` and `cache_salt`, as the cache does.
 - `flush_cache` resets the index along with the cache.
 
-It mirrors the cache's matching rule (a token's KV depends on exactly the
-tokens before it), not its memory policy. Known limits:
+Which builder the index keeps when a request computes tokens it already
+knows:
 
-- **First computation wins.** If the cache evicts a prefix and another request
-  computes it again, later reuse is still credited to the first builder. Steps
-  with `evicted_tokens > 0` mark where this can happen; a run without
-  evictions is not affected.
+- **After an eviction, the new builder takes over.** SGLang computes only
+  what its cache does not hold. If the earlier computation had been cached
+  when the request was scheduled, it was evicted since, and later hits reuse
+  the new copy. Evictions do happen in our runs (A100 and RTX 4090); without
+  this rule about 2.5% of reused tokens were credited to a builder whose copy
+  was gone.
+- **A duplicate keeps the first builder.** If the earlier computation was not
+  cached yet (same step, or the previous step under the overlap scheduler,
+  which schedules before the previous result is processed), both requests
+  computed the tokens. SGLang inserts results in batch order and keeps the
+  first copy, so the first registered builder stays. This happens when the
+  first requests of a run compute a shared system prompt together.
+
+The tracer knows which steps are cached: `on_result` runs after SGLang has
+inserted a step's results. Replayed on recorded runs with token ids rebuilt
+offline, every reused token gets a builder. The duplicate rule follows
+SGLang's insertion order from its code; a trace cannot show which copy a
+later hit used, so that part is not checked against data.
+
+Known limits:
+
+- Mirrors the cache's matching rule (a token's KV depends on exactly the
+  tokens before it) and its insertion points, not its memory policy.
+  Re-check both when rebasing onto a newer SGLang. Steps with
+  `evicted_tokens > 0` show where evictions happened.
 - **Unknown builders** (`null`) mean tokens the tracer never saw computed, for
   example from before tracing started. Unexpected `null`s are the first sign
   that SGLang's caching changed in a way the index does not follow: re-check
