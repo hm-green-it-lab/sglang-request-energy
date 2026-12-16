@@ -195,7 +195,12 @@ records, which the attribution processor skips:
 `evicted_tokens`, `evicted_tokens_total`), `prefix_cache_reset`, and at
 shutdown `prefix_provenance_summary` (`prefix_reused_tokens`,
 `prefix_unknown_builder_tokens`, `cache_evicted_tokens`). The native
-`.health.json` repeats the summary under `prefix_provenance`.
+`.health.json` repeats the summary under `prefix_provenance`. A harness that
+collects the trace before stopping the engine (ours does), or a scheduler
+that is killed, never gets the shutdown summary, so the same totals are also
+written while the engine runs, as `prefix_provenance_counters` markers:
+every 1000 steps and when the scheduler goes idle, if they changed. The last
+one holds the run's totals.
 
 #### Checking prefix provenance
 
@@ -223,11 +228,14 @@ Two checks, one for each way the index could be wrong:
 
    Each prefill row whose `prefix_sources` disagrees writes a
    `prefix_oracle_mismatch` marker (`request_id`, `logical_step_id`,
-   `traced`, `kv_slots`, `disagreeing_tokens`). The summary marker and
-   `.health.json` add `oracle_checked_tokens`, `oracle_disagreeing_tokens`,
-   `oracle_disagreeing_owners` and `oracle_skipped_steps`. A run passes when
-   `oracle_disagreeing_tokens` is 0, `oracle_checked_tokens` is close to the
-   run's reused tokens, and no steps were skipped.
+   `traced`, `kv_slots`, `disagreeing_tokens`). The counter markers, the
+   summary marker and `.health.json` add `oracle_checked_tokens`,
+   `oracle_disagreeing_tokens`, `oracle_disagreeing_owners` and
+   `oracle_skipped_steps`. A `prefix_oracle_enabled` marker at start-up shows
+   that the check ran. A run passes when it has that marker, and the last
+   `prefix_provenance_counters` marker has `oracle_disagreeing_tokens` 0,
+   `oracle_skipped_steps` 0 and `oracle_checked_tokens` equal to its
+   `prefix_reused_tokens`.
 
    Run it without the hierarchical cache (HiCache, off by default): KV it
    loads back from host memory, including retraction backups, which only

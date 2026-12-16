@@ -236,6 +236,11 @@ class SchedulerStepTracer:
                     "uncertainty_ns": self.device.anchor_uncertainty_ns,
                 }
             )
+        # Counters as last written by _write_counters.
+        self._counters_written = None
+        if self.oracle is not None:
+            # Shows in the trace that the check ran, even if no row disagrees.
+            self._marker("prefix_oracle_enabled")
         atexit.register(self.close)
 
     def _can_reanchor(self):
@@ -420,6 +425,8 @@ class SchedulerStepTracer:
             )
         if self.oracle is not None:
             self._check_oracle(batch, updated)
+        if batch.forward_iter % 1000 == 0:
+            self._write_counters()
         snapshot = StepSnapshot(
             batch.forward_iter,
             batch.forward_mode.name,
@@ -657,12 +664,27 @@ class SchedulerStepTracer:
                 namespace(req), seq, decoded_from, held, req.rid, step=step, cached_through=step
             )
 
+    def _write_counters(self):
+        """The running totals as a `prefix_provenance_counters` marker.
+
+        The shutdown summary is not enough: a harness that collects the
+        trace before stopping the engine, or a scheduler process that is
+        killed, never writes it. So the totals are also written while the
+        engine runs, whenever they changed: every 1000 steps and when the
+        scheduler goes idle. The last such marker holds the run's totals.
+        """
+        if self.lifecycle is None or self.counters == self._counters_written:
+            return
+        self._counters_written = dict(self.counters)
+        self._marker("prefix_provenance_counters", **self.counters)
+
     def on_idle(self):
         with self._lock:
             self._idle = True
         self.device.completed()
         if self.device.health()["error"]:
             raise RuntimeError("GPU/native trace resolver failed")
+        self._write_counters()
 
     def close(self):
         if self._closed:

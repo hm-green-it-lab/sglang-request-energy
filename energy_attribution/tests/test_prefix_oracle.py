@@ -60,7 +60,10 @@ def test_agreeing_builders_pass(tmp_path, monkeypatch):
 
     assert tracer.counters["oracle_checked_tokens"] == 6
     assert tracer.counters["oracle_disagreeing_tokens"] == 0
-    assert [m["event"] for m in markers(tmp_path, tracer)] == ["prefix_provenance_summary"]
+    assert [m["event"] for m in markers(tmp_path, tracer)] == [
+        "prefix_oracle_enabled",
+        "prefix_provenance_summary",
+    ]
 
 
 def test_a_wrong_builder_is_reported(tmp_path, monkeypatch):
@@ -78,7 +81,7 @@ def test_a_wrong_builder_is_reported(tmp_path, monkeypatch):
 
     assert tracer.counters["oracle_disagreeing_tokens"] == 4
     assert tracer.counters["oracle_disagreeing_owners"] == 1
-    mismatch = markers(tmp_path, tracer)[0]
+    mismatch = markers(tmp_path, tracer)[1]
     assert mismatch["event"] == "prefix_oracle_mismatch"
     assert mismatch["request_id"] == "later" and mismatch["logical_step_id"] == "2"
     assert mismatch["traced"] == [["first", 4]]
@@ -116,10 +119,33 @@ def test_unexpected_slot_layout_skips_the_step(tmp_path, monkeypatch):
     tracer.prepare(step)
     assert tracer.counters["oracle_skipped_steps"] == 1
     assert tracer.counters["oracle_checked_tokens"] == 0
-    assert markers(tmp_path, tracer)[0]["event"] == "prefix_oracle_skipped"
+    assert markers(tmp_path, tracer)[1]["event"] == "prefix_oracle_skipped"
 
 
 def test_off_by_default(tmp_path, monkeypatch):
     tracer = make_tracer(tmp_path, monkeypatch)
     assert tracer.oracle is None
     assert "oracle_checked_tokens" not in tracer.counters
+
+
+def test_counters_are_written_while_running(tmp_path, monkeypatch):
+    # The harness collects traces before it stops the engine, so the
+    # shutdown summary never reaches it: the totals must be in the file
+    # before that. Written when they changed, so repeated idles add nothing.
+    tracer = make_tracer(tmp_path, monkeypatch, oracle=True)
+    a = request("a", range(100, 104))
+    a.prefix_indices = slots()
+    tracer.prepare(batch(1, [(a, 0, 4, range(10, 14))]))
+    tracer.on_result(NS(forward_iter=1))
+    b = request("b", [100, 101, 102, 103, 5], cached=4)
+    b.prefix_indices = slots(10, 11, 12, 13)
+    tracer.prepare(batch(1000, [(b, 4, 1, [20])]))  # Every 1000 steps.
+    tracer._write_counters()  # As on_idle does.
+    events = markers(tmp_path, tracer)
+    assert [m["event"] for m in events] == [
+        "prefix_oracle_enabled",
+        "prefix_provenance_counters",
+        "prefix_provenance_summary",
+    ]
+    assert events[1]["oracle_checked_tokens"] == 4
+    assert events[1]["oracle_disagreeing_tokens"] == 0
