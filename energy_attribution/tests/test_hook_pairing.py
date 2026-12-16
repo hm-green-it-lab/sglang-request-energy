@@ -77,6 +77,13 @@ def runtime(monkeypatch, tmp_path):
             pass
 
     monkeypatch.setattr("request_energy.instrumentation.CudaStepTracer", Timer)
+    name = "sglang.srt.managers.scheduler_components.prefix_provenance"
+    spec = importlib.util.spec_from_file_location(
+        name, ROOT / "python/sglang/srt/managers/scheduler_components/prefix_provenance.py"
+    )
+    provenance = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, provenance)
+    spec.loader.exec_module(provenance)
     path = ROOT / "python/sglang/srt/managers/scheduler_components/step_tracer.py"
     spec = importlib.util.spec_from_file_location("hook_fixture_adapter", path)
     adapter = importlib.util.module_from_spec(spec)
@@ -139,6 +146,7 @@ def runtime(monkeypatch, tmp_path):
         is_hybrid_ssm=False,
         is_hybrid_swa=False,
         dllm_config=None,
+        tree_cache=NS(evicted_tokens_total=0),
         spec_algorithm=NS(is_none=lambda: True),
         forward_ct=0,
         _sched_idled=False,

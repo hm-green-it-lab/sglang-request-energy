@@ -106,6 +106,7 @@ A step is one execution of the model over a batch.
 | `cached_tokens` | Prefix tokens the prefilling requests reused instead of recomputing. |
 | `kv_read_tokens` | Earlier KV-cache tokens read by attention, summed over all requests (the "context" work, as opposed to new tokens). |
 | `overlap_enabled` | Whether the overlap scheduler was on. |
+| `evicted_tokens` | Tokens the prefix cache evicted since the previous step was prepared. Non-zero means a builder in `prefix_sources` may be stale (see below). |
 | `owners_traced` | `false` = unsupported mode; the step has no `owner` rows. |
 
 ### `owner` (one per request per step)
@@ -117,6 +118,8 @@ A step is one execution of the model over a batch.
 | `selected_tokens` | New tokens computed for this request in this step: the chunk size for prefill, always 1 for decode. |
 | `context_len` | KV length after the step (earlier tokens + new ones). `context_len - selected_tokens` is what attention read. |
 | `cached_tokens` | Prefix tokens reused in this step instead of recomputed: radix-cache hits, or earlier chunks of a chunked prefill. |
+| `prior_prefix_tokens` | Part of `cached_tokens` this request already held in an earlier step: its own earlier chunks, or a radix-cache hit already counted for an earlier chunk. `cached_tokens - prior_prefix_tokens` is the work newly reused from other requests in this step; the canonical trace reports that as `cache_reused_tokens`. |
+| `prefix_sources` | Who computed the newly reused tokens: `[[builder_rid, tokens], ...]` in prompt order, summing to `cached_tokens - prior_prefix_tokens`. `builder_rid` is `null` when the tracer does not know (see "Prefix provenance"). Empty for decode rows. |
 | `req_cached_tokens` | Running total of the request's radix-cache hits. |
 | `is_chunked` | `true` if the prompt is too long for one step and this is not its last chunk. |
 | `retraction_count` | How often the request was evicted for memory and recomputed. Non-zero means some prefill work was repeated. |
@@ -134,6 +137,76 @@ Two requests ran in one pass for 22.4 ms of GPU time. One request prefilled 787
 new tokens and the other decoded one token. Together, attention read 909 earlier
 KV tokens. The step's two `owner` rows (`step_id: 31`) give the per-request
 split, which is the input for attributing that step's energy.
+
+### Prefix provenance
+
+The radix cache reports how many tokens a request reused, not whose
+computation they came from. The tracer keeps its own index for that
+([`prefix_provenance.py`](../../python/sglang/srt/managers/scheduler_components/prefix_provenance.py)):
+a radix tree over token ids that records, for each token, the request whose
+computation of it the cache holds. Storing the builder in the cache's own
+nodes would mean changing the Rust TreeCore, which is what serves by default.
+
+- At each prefill step the tracer looks up the builders of the newly reused
+  tokens, then records the request as builder of the tokens it computes.
+- When a request finishes, its output tokens are recorded. SGLang caches them
+  then, and under the overlap scheduler output ids are only final then.
+- Entries are kept apart by `extra_key` and `cache_salt`, as the cache does.
+- `flush_cache` resets the index along with the cache.
+
+Which builder the index keeps when a request computes tokens it already
+knows:
+
+- **After an eviction, the new builder takes over.** SGLang computes only
+  what its cache does not hold. If the earlier computation had been cached
+  when the request was scheduled, it was evicted since, and later hits reuse
+  the new copy. Evictions do happen in our runs (A100 and RTX 4090); without
+  this rule about 2.5% of reused tokens were credited to a builder whose copy
+  was gone.
+- **A duplicate keeps the first builder.** If the earlier computation was not
+  cached yet (same step, or the previous step under the overlap scheduler,
+  which schedules before the previous result is processed), both requests
+  computed the tokens. SGLang inserts results in batch order and keeps the
+  first copy, so the first registered builder stays. This happens when the
+  first requests of a run compute a shared system prompt together.
+
+The tracer knows which steps are cached: `on_result` runs after SGLang has
+inserted a step's results. Replayed on recorded runs with token ids rebuilt
+offline, every reused token gets a builder. The duplicate rule follows
+SGLang's insertion order from its code; a trace cannot show which copy a
+later hit used, so that part is not checked against data.
+
+Known limits:
+
+- Mirrors the cache's matching rule (a token's KV depends on exactly the
+  tokens before it) and its insertion points, not its memory policy.
+  Re-check both when rebasing onto a newer SGLang. Steps with
+  `evicted_tokens > 0` show where evictions happened.
+- **Unknown builders** (`null`) mean tokens the tracer never saw computed, for
+  example from before tracing started. Unexpected `null`s are the first sign
+  that SGLang's caching changed in a way the index does not follow: re-check
+  it when rebasing onto a newer SGLang.
+- Memory grows with the distinct tokens of a run, about 8 bytes per token.
+
+The canonical lifecycle file carries the same information as `marker`
+records, which the attribution processor skips:
+`prefix_cache_evict` (per step with evictions: `logical_step_id`,
+`evicted_tokens`, `evicted_tokens_total`), `prefix_cache_reset`, and at
+shutdown `prefix_provenance_summary` (`prefix_reused_tokens`,
+`prefix_unknown_builder_tokens`, `cache_evicted_tokens`). The native
+`.health.json` repeats the summary under `prefix_provenance`.
+
+The summary is written when the engine shuts down, so a copy of the trace
+taken while the engine still runs does not have it. Our experiment
+automation copies the traces before it stops the engine, so its runs never
+contain the summary. It is only a shortcut: all three totals follow from the
+trace itself.
+
+- `prefix_reused_tokens`: the sum of the counts in all `prefix_sources`.
+- `prefix_unknown_builder_tokens`: the same sum, over entries whose builder
+  is `null`.
+- `cache_evicted_tokens`: the sum of `evicted_tokens` over all steps (or of
+  the `prefix_cache_evict` markers).
 
 ### Things that look odd but are expected
 
