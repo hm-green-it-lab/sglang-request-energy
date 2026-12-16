@@ -196,6 +196,18 @@ shutdown `prefix_provenance_summary` (`prefix_reused_tokens`,
 `prefix_unknown_builder_tokens`, `cache_evicted_tokens`). The native
 `.health.json` repeats the summary under `prefix_provenance`.
 
+The summary is written when the engine shuts down, so a copy of the trace
+taken while the engine still runs does not have it. Our experiment
+automation copies the traces before it stops the engine, so its runs never
+contain the summary. It is only a shortcut: all three totals follow from the
+trace itself.
+
+- `prefix_reused_tokens`: the sum of the counts in all `prefix_sources`.
+- `prefix_unknown_builder_tokens`: the same sum, over entries whose builder
+  is `null`.
+- `cache_evicted_tokens`: the sum of `evicted_tokens` over all steps (or of
+  the `prefix_cache_evict` markers).
+
 ### Things that look odd but are expected
 
 - **The first step is usually a tiny prefill** (e.g. 6 tokens). That is the
