@@ -480,6 +480,9 @@ class Envs:
     SGLANG_STEP_TRACE_FLUSH_STEPS = EnvInt(256)
     # Re-pair the GPU event clock with time.monotonic_ns() at most this often.
     SGLANG_STEP_TRACE_REANCHOR_INTERVAL_S = EnvFloat(10.0)
+    # Test runs only: check prefix provenance against the KV slots each cache
+    # hit reads (copies GPU tensors to the host every step).
+    SGLANG_STEP_TRACE_PREFIX_ORACLE = EnvBool(False)
     SGLANG_ENABLE_METRICS_DP_ATTENTION = EnvBool(False)
     SGLANG_TRACE_LOGITS_E2E = EnvBool(False)
     SGLANG_TRACE_LOGITS_E2E_SYNC = EnvBool(False)

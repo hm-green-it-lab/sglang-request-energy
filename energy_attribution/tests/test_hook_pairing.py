@@ -46,6 +46,7 @@ def runtime(monkeypatch, tmp_path):
     parallel = NS(tp_rank=0, dp_rank=0, pp_rank=0, pp_size=1, dp_size=1)
     settings = NS(SGLANG_ENABLE_STEP_TRACE=NS(get=lambda: False))
     settings.SGLANG_STEP_TRACE_REANCHOR_INTERVAL_S = NS(get=lambda: 10)
+    settings.SGLANG_STEP_TRACE_PREFIX_ORACLE = NS(get=lambda: False)
     for name, fields in {
         "sglang.srt.environ": {"envs": settings},
         "sglang.srt.model_executor.forward_batch_info": {"ForwardMode": Mode},
@@ -77,13 +78,14 @@ def runtime(monkeypatch, tmp_path):
             pass
 
     monkeypatch.setattr("request_energy.instrumentation.CudaStepTracer", Timer)
-    name = "sglang.srt.managers.scheduler_components.prefix_provenance"
-    spec = importlib.util.spec_from_file_location(
-        name, ROOT / "python/sglang/srt/managers/scheduler_components/prefix_provenance.py"
-    )
-    provenance = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, name, provenance)
-    spec.loader.exec_module(provenance)
+    for module_name in ("prefix_provenance", "prefix_oracle"):
+        name = f"sglang.srt.managers.scheduler_components.{module_name}"
+        spec = importlib.util.spec_from_file_location(
+            name, ROOT / f"python/sglang/srt/managers/scheduler_components/{module_name}.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, name, module)
+        spec.loader.exec_module(module)
     path = ROOT / "python/sglang/srt/managers/scheduler_components/step_tracer.py"
     spec = importlib.util.spec_from_file_location("hook_fixture_adapter", path)
     adapter = importlib.util.module_from_spec(spec)

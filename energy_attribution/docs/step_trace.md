@@ -27,6 +27,7 @@ The tracer is off by default. When it is off, the hooks are no-ops.
 | `SGLANG_STEP_TRACE_DIR` | `/tmp/sglang_step_trace` | Output directory. |
 | `SGLANG_STEP_TRACE_FLUSH_STEPS` | `256` | Buffered records are written after this many steps, and whenever the scheduler goes idle. |
 | `SGLANG_STEP_TRACE_REANCHOR_INTERVAL_S` | `10.0` | How often (at most) to re-pair the GPU clock with the host clock. |
+| `SGLANG_STEP_TRACE_PREFIX_ORACLE` | `0` | Test runs only: check `prefix_sources` against the KV slots each cache hit reads (see "Checking prefix provenance"). Copies GPU tensors to the host every step. |
 
 For a complete Docker launch command, see
 [Running a traced experiment](../README.md#running-a-traced-experiment-docker)
@@ -173,8 +174,8 @@ knows:
 The tracer knows which steps are cached: `on_result` runs after SGLang has
 inserted a step's results. Replayed on recorded runs with token ids rebuilt
 offline, every reused token gets a builder. The duplicate rule follows
-SGLang's insertion order from its code; a trace cannot show which copy a
-later hit used, so that part is not checked against data.
+SGLang's insertion order from its code; a normal trace cannot show which copy
+a later hit used. The KV-slot check below can.
 
 Known limits:
 
@@ -195,6 +196,45 @@ records, which the attribution processor skips:
 shutdown `prefix_provenance_summary` (`prefix_reused_tokens`,
 `prefix_unknown_builder_tokens`, `cache_evicted_tokens`). The native
 `.health.json` repeats the summary under `prefix_provenance`.
+
+#### Checking prefix provenance
+
+Two checks, one for each way the index could be wrong:
+
+1. **Does the tree do what the rules say?**
+   [`test_prefix_provenance_reference.py`](../tests/test_prefix_provenance_reference.py)
+   runs 300 random registration histories (shared prefixes, divergence inside
+   nodes, recomputation, duplicates, ranges cut mid-node, two namespaces)
+   through the index and through a naive reference that stores every full
+   token prefix in a dict. Both must agree on every lookup. To check that the
+   test can fail, a dozen deliberate bugs were put into the tree one at a time
+   (takeover off by one step, no cut at a range end, a split dropping its
+   step, ...); it caught each of them.
+2. **Do the rules match what SGLang's cache does?** Set
+   `SGLANG_STEP_TRACE_PREFIX_ORACLE=1` for a test run
+   ([`prefix_oracle.py`](../../python/sglang/srt/managers/scheduler_components/prefix_oracle.py)).
+   The tracer then also labels every KV slot with the request that last wrote
+   it (`out_cache_loc` of each step) and reads the labels of the slots a cache
+   hit points to (`req.prefix_indices`). A slot holds what its last writer
+   computed, so these labels are the builders whose KV the request actually
+   reads, whatever the cache did: evict, keep one copy of a duplicate, split
+   nodes. Neither the token ids nor the index's rules are involved. Works with
+   the default Rust TreeCore.
+
+   Each prefill row whose `prefix_sources` disagrees writes a
+   `prefix_oracle_mismatch` marker (`request_id`, `logical_step_id`,
+   `traced`, `kv_slots`, `disagreeing_tokens`). The summary marker and
+   `.health.json` add `oracle_checked_tokens`, `oracle_disagreeing_tokens`,
+   `oracle_disagreeing_owners` and `oracle_skipped_steps`. A run passes when
+   `oracle_disagreeing_tokens` is 0, `oracle_checked_tokens` is close to the
+   run's reused tokens, and no steps were skipped.
+
+   Run it without the hierarchical cache (HiCache, off by default): KV it
+   loads back from host memory, including retraction backups, which only
+   exist with HiCache, is copied into slots, not computed there, so those
+   slots keep a stale label. With tensor parallelism each GPU runs the check,
+   but only rank 0 writes markers; the other ranks report in their native
+   `.health.json` (needs `SGLANG_ENABLE_STEP_TRACE=1`).
 
 ### Things that look odd but are expected
 

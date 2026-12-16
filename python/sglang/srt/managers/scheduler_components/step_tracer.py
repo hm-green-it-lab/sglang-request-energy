@@ -17,6 +17,10 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from sglang.srt.environ import envs
+from sglang.srt.managers.scheduler_components.prefix_oracle import (
+    SlotOracle,
+    disagreeing_tokens,
+)
 from sglang.srt.managers.scheduler_components.prefix_provenance import (
     PrefixProvenance,
     namespace,
@@ -167,6 +171,16 @@ class SchedulerStepTracer:
             "prefix_unknown_builder_tokens": 0,
             "cache_evicted_tokens": 0,
         }
+        # Test runs only: compare prefix_sources with the KV slots read.
+        self.oracle = None
+        if envs.SGLANG_STEP_TRACE_PREFIX_ORACLE.get():
+            self.oracle = SlotOracle()
+            self.counters.update(
+                oracle_checked_tokens=0,
+                oracle_disagreeing_tokens=0,
+                oracle_disagreeing_owners=0,
+                oracle_skipped_steps=0,
+            )
         self.native = self.lifecycle = None
         self.enable_overlap = enable_overlap
         self.stream = forward_stream if enable_overlap else None
@@ -296,6 +310,48 @@ class SchedulerStepTracer:
         )
         return sources
 
+    def _check_oracle(self, batch, owners):
+        """Compare each owner's prefix_sources with the writers of the KV
+        slots its cache hit reads, then label the slots this step writes.
+
+        All hits are read before any slot is labeled: a request cannot reuse
+        KV computed in the same step.
+        """
+        step = batch.forward_iter
+        written = batch.out_cache_loc.tolist()
+        if sum(owner.selected_tokens for owner in owners) != len(written):
+            # Slot layout not as expected (e.g. a forward mode this check does
+            # not know): skip rather than compare against wrong slots.
+            self.counters["oracle_skipped_steps"] += 1
+            self._marker("prefix_oracle_skipped", logical_step_id=str(step))
+            return
+        for owner, req in zip(owners, batch.reqs, strict=True):
+            if owner.phase != "prefill":
+                continue
+            before = owner.context_len - owner.selected_tokens
+            start = before - owner.cached_tokens + owner.prior_prefix_tokens
+            if start >= before:
+                continue
+            actual = self.oracle.sources(req.prefix_indices[start:before])
+            traced = owner.prefix_sources
+            self.counters["oracle_checked_tokens"] += before - start
+            wrong = disagreeing_tokens(traced, actual)
+            if wrong:
+                self.counters["oracle_disagreeing_tokens"] += wrong
+                self.counters["oracle_disagreeing_owners"] += 1
+                self._marker(
+                    "prefix_oracle_mismatch",
+                    logical_step_id=str(step),
+                    request_id=owner.rid,
+                    traced=[[b, c] for b, c in traced],
+                    kv_slots=[[b, c] for b, c in actual],
+                    disagreeing_tokens=wrong,
+                )
+        pos = 0
+        for owner in owners:
+            self.oracle.record(written[pos : pos + owner.selected_tokens], owner.rid)
+            pos += owner.selected_tokens
+
     def arrive(self, req, is_retracted=False):
         if self.lifecycle:
             if req.rid not in self.known:
@@ -362,6 +418,8 @@ class SchedulerStepTracer:
                     prefix_sources=sources,
                 )
             )
+        if self.oracle is not None:
+            self._check_oracle(batch, updated)
         snapshot = StepSnapshot(
             batch.forward_iter,
             batch.forward_mode.name,

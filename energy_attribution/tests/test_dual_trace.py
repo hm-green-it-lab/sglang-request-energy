@@ -33,13 +33,14 @@ class Mode(Enum):
         return False
 
 
-def make_tracer(tmp_path, monkeypatch, tree_cache=None):
+def make_tracer(tmp_path, monkeypatch, tree_cache=None, oracle=False):
     """A SchedulerStepTracer with stubbed SGLang modules and a synthetic timer."""
     settings = NS(
         SGLANG_ENABLE_STEP_TRACE=NS(get=lambda: True),
         SGLANG_STEP_TRACE_DIR=NS(get=lambda: str(tmp_path / "native")),
         SGLANG_STEP_TRACE_FLUSH_STEPS=NS(get=lambda: 256),
         SGLANG_STEP_TRACE_REANCHOR_INTERVAL_S=NS(get=lambda: 10),
+        SGLANG_STEP_TRACE_PREFIX_ORACLE=NS(get=lambda: oracle),
     )
     for name, fields in {
         "sglang.srt.environ": {"envs": settings},
@@ -97,11 +98,12 @@ def make_tracer(tmp_path, monkeypatch, tree_cache=None):
             pass
 
     monkeypatch.setattr("request_energy.instrumentation.CudaStepTracer", Timer)
-    load(
-        "sglang.srt.managers.scheduler_components.prefix_provenance",
-        ROOT / "python/sglang/srt/managers/scheduler_components/prefix_provenance.py",
-        monkeypatch,
-    )
+    for module_name in ("prefix_provenance", "prefix_oracle"):
+        load(
+            f"sglang.srt.managers.scheduler_components.{module_name}",
+            ROOT / f"python/sglang/srt/managers/scheduler_components/{module_name}.py",
+            monkeypatch,
+        )
     adapter = load(
         "energy_fixture_sglang",
         ROOT / "python/sglang/srt/managers/scheduler_components/step_tracer.py",
