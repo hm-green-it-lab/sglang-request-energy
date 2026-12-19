@@ -96,6 +96,12 @@ def request(rid, prompt, output=(), cached=0):
     )
 
 
+def schedule(tracer, batch):
+    """Schedule a batch and prepare it, with no result processed in between."""
+    tracer.on_schedule()
+    tracer.prepare(batch)
+
+
 def finish(tracer, step, req, output):
     """Generate output tokens for req and process the result of step."""
     req.output_ids = array("q", output)
@@ -116,20 +122,20 @@ def test_multi_turn_conversation_names_each_calls_builders(tmp_path, monkeypatch
     system, q1, a1, q2, a2, q3 = [1, 2, 3], [4, 5], [6, 7], [8], [9, 10], [11]
 
     c1 = request("c1", system + q1)
-    tracer.prepare(extend_batch(1, c1, prefix_len=0, extend_len=5, chunked=False))
+    schedule(tracer, extend_batch(1, c1, prefix_len=0, extend_len=5, chunked=False))
     assert owner(tracer, 1)["prefix_sources"] == []
     finish(tracer, 1, c1, a1)
 
     # c1 holds KV for 6 tokens: its last answer token was never fed back, so
     # the cache can serve c2 at most system + q1 + a1[0].
     c2 = request("c2", system + q1 + a1 + q2, cached=6)
-    tracer.prepare(extend_batch(2, c2, prefix_len=6, extend_len=2, chunked=False))
+    schedule(tracer, extend_batch(2, c2, prefix_len=6, extend_len=2, chunked=False))
     assert owner(tracer, 2)["prefix_sources"] == [["c1", 6]]
     finish(tracer, 2, c2, a2)
 
     # c2 computed a1[1] and q2 in its prefill and a2[0] while decoding.
     c3 = request("c3", system + q1 + a1 + q2 + a2 + q3, cached=9)
-    tracer.prepare(extend_batch(3, c3, prefix_len=9, extend_len=2, chunked=False))
+    schedule(tracer, extend_batch(3, c3, prefix_len=9, extend_len=2, chunked=False))
     c3_owner = owner(tracer, 3)
     assert c3_owner["prefix_sources"] == [["c1", 6], ["c2", 3]]
     assert c3_owner["cache_reused_tokens"] == 9
@@ -140,18 +146,18 @@ def test_multi_turn_conversation_names_each_calls_builders(tmp_path, monkeypatch
 def test_chunked_builder_is_credited_and_hit_not_repeated(tmp_path, monkeypatch):
     tracer = make_tracer(tmp_path, monkeypatch)
     a = request("a", range(100, 110))
-    tracer.prepare(extend_batch(1, a, prefix_len=0, extend_len=10, chunked=False))
+    schedule(tracer, extend_batch(1, a, prefix_len=0, extend_len=10, chunked=False))
     finish(tracer, 1, a, [1])
 
     # b reuses a's 10 tokens, then prefills 12 more in two chunks.
     b = request("b", list(range(100, 110)) + list(range(200, 212)), cached=10)
-    tracer.prepare(extend_batch(2, b, prefix_len=10, extend_len=6, chunked=True))
-    tracer.prepare(extend_batch(3, b, prefix_len=16, extend_len=6, chunked=False))
+    schedule(tracer, extend_batch(2, b, prefix_len=10, extend_len=6, chunked=True))
+    schedule(tracer, extend_batch(3, b, prefix_len=16, extend_len=6, chunked=False))
     assert owner(tracer, 2)["prefix_sources"] == [["a", 10]]
     assert owner(tracer, 3)["prefix_sources"] == []  # Own chunk, hit counted once.
 
     c = request("c", list(range(100, 110)) + list(range(200, 212)) + [7], cached=22)
-    tracer.prepare(extend_batch(4, c, prefix_len=22, extend_len=1, chunked=False))
+    schedule(tracer, extend_batch(4, c, prefix_len=22, extend_len=1, chunked=False))
     assert owner(tracer, 4)["prefix_sources"] == [["a", 10], ["b", 12]]
 
 
@@ -163,17 +169,17 @@ def test_recomputation_after_eviction_credits_the_recomputing_request(
     tracer = make_tracer(tmp_path, monkeypatch)
     shared = list(range(100, 120))
     old = request("old.c1", shared + [1])
-    tracer.prepare(extend_batch(1, old, prefix_len=0, extend_len=21, chunked=False))
+    schedule(tracer, extend_batch(1, old, prefix_len=0, extend_len=21, chunked=False))
     finish(tracer, 1, old, [2, 3])
 
     # Only 5 of the 20 shared tokens are still cached: new.c1 computes 15.
     c1 = request("new.c1", shared + [7], cached=5)
-    tracer.prepare(extend_batch(2, c1, prefix_len=5, extend_len=16, chunked=False))
+    schedule(tracer, extend_batch(2, c1, prefix_len=5, extend_len=16, chunked=False))
     assert owner(tracer, 2)["prefix_sources"] == [["old.c1", 5]]
     finish(tracer, 2, c1, [8, 9])
 
     c2 = request("new.c2", shared + [7, 8, 9, 10], cached=22)
-    tracer.prepare(extend_batch(3, c2, prefix_len=22, extend_len=2, chunked=False))
+    schedule(tracer, extend_batch(3, c2, prefix_len=22, extend_len=2, chunked=False))
     assert owner(tracer, 3)["prefix_sources"] == [["old.c1", 5], ["new.c1", 17]]
 
 
@@ -195,27 +201,27 @@ def test_same_step_duplicates_credit_the_first_in_batch_order(tmp_path, monkeypa
         decoding_reqs=[],
         chunked_req=None,
     )
-    tracer.prepare(batch)
+    schedule(tracer, batch)
     # Under the overlap scheduler the next step is prepared before step 1's
     # result is cached, so a third copy computed there is a duplicate too.
     third = request("third", system + [3])
-    tracer.prepare(extend_batch(2, third, prefix_len=0, extend_len=11, chunked=False))
+    schedule(tracer, extend_batch(2, third, prefix_len=0, extend_len=11, chunked=False))
     tracer.on_result(NS(forward_iter=1))
     tracer.on_result(NS(forward_iter=2))
 
     later = request("later", system + [4], cached=10)
-    tracer.prepare(extend_batch(3, later, prefix_len=10, extend_len=1, chunked=False))
+    schedule(tracer, extend_batch(3, later, prefix_len=10, extend_len=1, chunked=False))
     assert owner(tracer, 3)["prefix_sources"] == [["first", 10]]
 
 
 def test_finish_registers_only_the_output(tmp_path, monkeypatch):
     tracer = make_tracer(tmp_path, monkeypatch)
     a = request("a", range(10))
-    tracer.prepare(extend_batch(1, a, prefix_len=0, extend_len=10, chunked=False))
+    schedule(tracer, extend_batch(1, a, prefix_len=0, extend_len=10, chunked=False))
     tracer.on_result(NS(forward_iter=1))  # a's prompt is cached, a decodes on.
     # Before a finishes, b recomputes a's prompt (it was evicted meanwhile).
     b = request("b", list(range(10)) + [50])
-    tracer.prepare(extend_batch(2, b, prefix_len=0, extend_len=11, chunked=False))
+    schedule(tracer, extend_batch(2, b, prefix_len=0, extend_len=11, chunked=False))
     finish(tracer, 1, a, [20, 21, 22])
     # a's finish adds its output but leaves b as builder of the prompt.
     tokens = array("q", list(range(10)) + [20, 21])
@@ -227,7 +233,7 @@ def test_unknown_builders_are_counted(tmp_path, monkeypatch):
     tracer = make_tracer(tmp_path, monkeypatch)
     # A cache hit on tokens computed before tracing started.
     r = request("r", range(10), cached=6)
-    tracer.prepare(extend_batch(1, r, prefix_len=6, extend_len=4, chunked=False))
+    schedule(tracer, extend_batch(1, r, prefix_len=6, extend_len=4, chunked=False))
     assert owner(tracer, 1)["prefix_sources"] == [[None, 6]]
     assert tracer.counters["prefix_unknown_builder_tokens"] == 6
 
@@ -236,10 +242,10 @@ def test_evictions_are_reported_per_step_and_in_summary(tmp_path, monkeypatch):
     cache = NS(evicted_tokens_total=5)  # Evicted before tracing: not counted.
     tracer = make_tracer(tmp_path, monkeypatch, tree_cache=cache)
     r = request("r", range(4))
-    tracer.prepare(extend_batch(1, r, prefix_len=0, extend_len=4, chunked=False))
+    schedule(tracer, extend_batch(1, r, prefix_len=0, extend_len=4, chunked=False))
     cache.evicted_tokens_total = 12
     s = request("s", range(10, 14))
-    tracer.prepare(extend_batch(2, s, prefix_len=0, extend_len=4, chunked=False))
+    schedule(tracer, extend_batch(2, s, prefix_len=0, extend_len=4, chunked=False))
     assert tracer.prepared[1]["snapshot"].evicted_tokens == 0
     assert tracer.prepared[2]["snapshot"].evicted_tokens == 7
 
@@ -268,9 +274,58 @@ def test_evictions_are_reported_per_step_and_in_summary(tmp_path, monkeypatch):
 def test_mixed_step_decode_owner_has_no_sources(tmp_path, monkeypatch):
     tracer = make_tracer(tmp_path, monkeypatch)
     r = request("r", range(8))
-    tracer.prepare(extend_batch(1, r, prefix_len=0, extend_len=8, chunked=False))
+    schedule(tracer, extend_batch(1, r, prefix_len=0, extend_len=8, chunked=False))
     mixed = extend_batch(2, r, prefix_len=8, extend_len=1, chunked=False)
     mixed.forward_mode, mixed.decoding_reqs = Mode.MIXED, [r]
-    tracer.prepare(mixed)
+    schedule(tracer, mixed)
     assert owner(tracer, 2)["phase"] == "decode"
     assert owner(tracer, 2)["prefix_sources"] == []
+
+
+def test_result_processed_between_matching_and_prepare_is_a_duplicate(tmp_path, monkeypatch):
+    # SGLANG_DISABLE_CONSECUTIVE_PREFILL_OVERLAP: second misses the prefix, then
+    # first is cached, then second is prepared. The cache keeps first's copy.
+    tracer = make_tracer(tmp_path, monkeypatch)
+    system = list(range(100, 110))
+    first, second = request("first", system + [1]), request("second", system + [2])
+    schedule(tracer, extend_batch(1, first, prefix_len=0, extend_len=11, chunked=False))
+    tracer.on_schedule()
+    tracer.on_result(NS(forward_iter=1))
+    tracer.prepare(extend_batch(2, second, prefix_len=0, extend_len=11, chunked=False))
+    tracer.on_result(NS(forward_iter=2))
+
+    later = request("later", system + [3], cached=10)
+    schedule(tracer, extend_batch(3, later, prefix_len=10, extend_len=1, chunked=False))
+    assert owner(tracer, 3)["prefix_sources"] == [["first", 10]]
+
+
+def test_later_chunk_keeps_the_view_of_the_first_chunks_match(tmp_path, monkeypatch):
+    # b matches before a is cached; its second chunk is scheduled after, but
+    # does not match again, so it duplicates a's tokens.
+    tracer = make_tracer(tmp_path, monkeypatch)
+    shared = list(range(100, 112))
+    a, b = request("a", shared + [1]), request("b", shared + [2])
+    schedule(tracer, extend_batch(1, a, prefix_len=0, extend_len=13, chunked=False))
+    schedule(tracer, extend_batch(2, b, prefix_len=0, extend_len=6, chunked=True))
+    tracer.on_result(NS(forward_iter=1))
+    schedule(tracer, extend_batch(3, b, prefix_len=6, extend_len=7, chunked=False))
+    tracer.on_result(NS(forward_iter=2))
+    tracer.on_result(NS(forward_iter=3))
+
+    later = request("later", shared + [3], cached=12)
+    schedule(tracer, extend_batch(4, later, prefix_len=12, extend_len=1, chunked=False))
+    assert owner(tracer, 4)["prefix_sources"] == [["a", 12]]
+
+
+def test_retracted_request_matches_again(tmp_path, monkeypatch):
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a, b = request("a", range(10)), request("b", range(10))
+    schedule(tracer, extend_batch(1, b, prefix_len=0, extend_len=10, chunked=False))
+    schedule(tracer, extend_batch(2, a, prefix_len=0, extend_len=10, chunked=False))
+    tracer.on_result(NS(forward_iter=1))
+    tracer.on_result(NS(forward_iter=2))
+    # b's copy was evicted while a waited after retraction: a recomputes it.
+    tracer.arrive(a, is_retracted=True)
+    schedule(tracer, extend_batch(3, a, prefix_len=0, extend_len=10, chunked=False))
+    sources = tracer.provenance.sources((None, None), array("q", range(10)), 0, 10)
+    assert sources == (("a", 10),)

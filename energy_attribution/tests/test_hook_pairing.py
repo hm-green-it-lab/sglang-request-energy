@@ -9,6 +9,7 @@ import ast
 import contextlib
 import importlib.util
 import sys
+from collections import deque
 from enum import Enum
 from pathlib import Path
 from types import ModuleType
@@ -95,7 +96,13 @@ def runtime(monkeypatch, tmp_path):
     methods = [
         n
         for n in cls.body
-        if isinstance(n, ast.FunctionDef) and n.name in {"init_step_tracer", "run_batch"}
+        if isinstance(n, ast.FunctionDef) and n.name
+        in {
+            "init_step_tracer",
+            "run_batch",
+            "event_loop_normal",
+            "event_loop_overlap",
+        }
     ]
     for method in methods:
         method.decorator_list = []
@@ -109,6 +116,8 @@ def runtime(monkeypatch, tmp_path):
     ns = {
         "__name__": "hook_fixture_scheduler",
         "time": __import__("time"),
+        "deque": deque,
+        "envs": NS(SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_BUSY=NS(get=lambda: False)),
         "create_step_tracer": adapter.create_step_tracer,
         "get_device": lambda: NS(gpu_id=0),
         "get_parallel": lambda: parallel,
@@ -322,3 +331,49 @@ def test_missing_or_old_sdk_has_actionable_error_before_gpu_initialization(
     with pytest.raises(RuntimeError, match="llm-request-energy.*0.2.1"):
         runtime.scheduler.init_step_tracer()
     assert not runtime.events
+
+
+@pytest.mark.parametrize(
+    ("loop", "drain_first", "order"),
+    [
+        ("event_loop_normal", False, ["schedule", "match", "prepare", "result"]),
+        ("event_loop_overlap", True, ["schedule", "match", "result", "prepare"]),
+        ("event_loop_overlap", False, ["schedule", "match", "prepare", "result"]),
+    ],
+)
+def test_event_loops_freeze_the_cache_view_before_matching(runtime, loop, drain_first, order):
+    s, batch = runtime.scheduler, runtime.batch
+    calls = []
+    s.step_tracer = NS(
+        on_schedule=lambda: calls.append("schedule"),
+        launch_scope=lambda b: contextlib.nullcontext(),
+        on_delayed_sample=lambda b: None,
+        on_idle=lambda: None,
+        close=lambda: None,
+    )
+    batch.copy = lambda: batch
+    steps = iter([False, False, True])
+
+    def ingest():
+        s.gracefully_exit = next(steps)
+        calls.clear()
+
+    def match(**kwargs):
+        calls.append("match")
+        return NS(running_batch=None, batch_to_run=batch)
+
+    s.__dict__.update(
+        gracefully_exit=False,
+        _engine_paused=False,
+        running_batch=None,
+        last_batch=None,
+        ingest_requests=ingest,
+        get_next_batch_to_run=match,
+        is_disable_overlap_for_batch=lambda b, last_batch: drain_first and bool(last_batch),
+        run_batch=lambda b: calls.append("prepare"),
+        process_batch_result=lambda *args: calls.append("result"),
+        _apply_war_barrier=lambda: None,
+        launch_batch_sample_if_needed=lambda *args: None,
+    )
+    getattr(s, loop)()
+    assert calls == order

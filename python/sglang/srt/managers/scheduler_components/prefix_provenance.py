@@ -103,7 +103,7 @@ class PrefixProvenance:
         """Record that builder computed positions [start, end) of seq in step.
 
         `cached_through` is the last step whose results were in the cache
-        when this request was scheduled. A known position is taken over only
+        when this request matched its prefix. A known position is taken over only
         if its recorded computation was cached by then: the engine computes
         only what its cache does not hold, so recomputing cached tokens means
         that copy was evicted, and later hits use the new one. A computation

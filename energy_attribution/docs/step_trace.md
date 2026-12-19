@@ -171,7 +171,10 @@ knows:
   first requests of a run compute a shared system prompt together.
 
 The tracer knows which steps are cached: `on_result` runs after SGLang has
-inserted a step's results. Replayed on recorded runs with token ids rebuilt
+inserted a step's results. `on_schedule` freezes that view before SGLang
+matches prefixes, because with `SGLANG_DISABLE_CONSECUTIVE_PREFILL_OVERLAP`
+the previous result is processed between matching and `prepare`. A chunked
+request matches only before its first chunk, so its later chunks keep that view. Replayed on recorded runs with token ids rebuilt
 offline, every reused token gets a builder. The duplicate rule follows
 SGLang's insertion order from its code; a trace cannot show which copy a
 later hit used, so that part is not checked against data.

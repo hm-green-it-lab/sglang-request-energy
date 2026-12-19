@@ -116,6 +116,9 @@ class NoopStepTracer:
     def on_idle(self):
         pass
 
+    def on_schedule(self):
+        pass
+
     def on_cache_reset(self):
         pass
 
@@ -160,6 +163,13 @@ class SchedulerStepTracer:
         # Last step whose results SGLang has inserted into its prefix cache:
         # on_result runs after process_batch_result has cached them.
         self.cached_through = 0
+        # cached_through when the current batch was scheduled. Results may be
+        # processed between scheduling and prepare, so prepare must not read
+        # the live value.
+        self.scheduled_through = 0
+        # Per request: scheduled_through of its first chunk, the only one that
+        # matches the prefix cache; later chunks keep that view.
+        self.matched_through = {}
         self.tree_cache = tree_cache
         self._evicted_seen = self._evicted_total()
         self.counters = {
@@ -277,9 +287,10 @@ class SchedulerStepTracer:
         """Builders of the newly reused tokens [start, before); then record
         this request as builder of the tokens it computes now, [before, end).
 
-        The request was scheduled with the cache as of cached_through: under
-        the overlap scheduler the previous step's results are not in it yet.
+        Tokens already credited are judged against the cache as the request
+        matched it, not as it is now: a copy cached since is a duplicate.
         """
+        matched_through = self.matched_through.setdefault(req.rid, self.scheduled_through)
         seq = token_ids(req)
         if seq is None:
             sources = ((None, before - start),) if start < before else ()
@@ -287,7 +298,7 @@ class SchedulerStepTracer:
             key = namespace(req)
             sources = self.provenance.sources(key, seq, start, before) if start < before else ()
             self.provenance.register(
-                key, seq, before, end, req.rid, step=step, cached_through=self.cached_through
+                key, seq, before, end, req.rid, step=step, cached_through=matched_through
             )
             self.prefilled_to[req.rid] = max(self.prefilled_to.get(req.rid, 0), end)
         self.counters["prefix_reused_tokens"] += sum(count for _, count in sources)
@@ -297,6 +308,7 @@ class SchedulerStepTracer:
         return sources
 
     def arrive(self, req, is_retracted=False):
+        self.matched_through.pop(req.rid, None)  # A retracted request matches again.
         if self.lifecycle:
             if req.rid not in self.known:
                 self.lifecycle.request(req.rid, "arrive", client_id=req.rid)
@@ -310,6 +322,7 @@ class SchedulerStepTracer:
         self.known.discard(req.rid)
         self.recompute_ranges.pop(req.rid, None)
         self.prefilled_to.pop(req.rid, None)
+        self.matched_through.pop(req.rid, None)
 
     def prepare(self, batch):
         # Reject before creating holds/snapshots: ownership flags alone cannot
@@ -565,11 +578,17 @@ class SchedulerStepTracer:
                 self._register_output(req)
                 self.recompute_ranges.pop(req.rid, None)
                 self.prefilled_to.pop(req.rid, None)
+                self.matched_through.pop(req.rid, None)
+
+    def on_schedule(self):
+        """Call before prefix matching: freeze which steps the cache holds."""
+        self.scheduled_through = self.cached_through
 
     def on_cache_reset(self):
         """flush_cache emptied the prefix cache: start provenance afresh."""
         self.provenance = PrefixProvenance()
         self.prefilled_to.clear()
+        self.matched_through.clear()
         self._evicted_seen = self._evicted_total()
         self._marker("prefix_cache_reset")
 

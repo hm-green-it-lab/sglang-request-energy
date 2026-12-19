@@ -1919,6 +1919,7 @@ class Scheduler(
                 continue
 
             # Get the next batch to run
+            self.step_tracer.on_schedule()
             plan = self.get_next_batch_to_run(
                 running_batch=self.running_batch, last_batch=self.last_batch
             )
@@ -1965,6 +1966,7 @@ class Scheduler(
                 continue
 
             # Get the next batch to run
+            self.step_tracer.on_schedule()
             plan = self.get_next_batch_to_run(
                 running_batch=self.running_batch, last_batch=self.last_batch
             )
