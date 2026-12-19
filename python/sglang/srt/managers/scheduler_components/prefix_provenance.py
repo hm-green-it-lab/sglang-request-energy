@@ -21,6 +21,11 @@ Limits, by design:
   or never registered, are reported with builder None.
 - It never forgets: memory grows with the distinct tokens of a run (8 bytes
   per token).
+- Finish-time registration of decode-generated tokens mirrors the cache's
+  first-insert-wins, because generation is not evidence of eviction. If an
+  earlier copy was evicted and an identical sequence is regenerated
+  afterwards, the provenance keeps the earlier builder although the cache
+  holds the newer copy.
 """
 
 from __future__ import annotations
@@ -99,6 +104,8 @@ class PrefixProvenance:
         builder: str,
         step: int | None = None,
         cached_through: int | None = None,
+        *,
+        takeover: bool = True,
     ) -> None:
         """Record that builder computed positions [start, end) of seq in step.
 
@@ -112,11 +119,19 @@ class PrefixProvenance:
         first, so its builder stays. Without step information the new
         builder always takes over.
 
+        With takeover=False the new builder never replaces a known one: only
+        positions without a known builder are filled. That mirrors the
+        cache's first-insert-wins and is what decode-generated ranges use,
+        because generating a token is not evidence that an earlier copy was
+        evicted (decode generates regardless of cache state).
+
         Positions before start keep their builder; unknown ones get None
         (someone computed them, but not where the tracer saw it).
         """
 
         def takes_over(node: _Node) -> bool:
+            if not takeover:
+                return node.builder is None
             if step is None or cached_through is None or node.step is None:
                 return True
             return node.step <= cached_through

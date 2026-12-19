@@ -611,13 +611,13 @@ class SchedulerStepTracer:
         held = max(right for _, right in ranges)
         decoded_from = self.prefilled_to.get(req.rid, 0)
         if decoded_from < held <= len(seq):
-            # Judge against the cache as this request matched it (see
-            # _prefix_sources): a copy cached since the match is a
-            # duplicate - the cache keeps the first-inserted copy.
-            matched = self.matched_through.get(req.rid, self.scheduled_through)
+            # Decode generation is not evidence of eviction, so known
+            # builders stay and only unknown positions are filled -
+            # mirroring the cache's first-insert-wins (see register's
+            # takeover flag and the module's documented limits).
             self.provenance.register(
                 namespace(req), seq, decoded_from, held, req.rid,
-                step=step, cached_through=matched,
+                step=step, takeover=False,
             )
 
     def on_idle(self):

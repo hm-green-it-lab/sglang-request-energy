@@ -329,3 +329,30 @@ def test_retracted_request_matches_again(tmp_path, monkeypatch):
     schedule(tracer, extend_batch(3, a, prefix_len=0, extend_len=10, chunked=False))
     sources = tracer.provenance.sources((None, None), array("q", range(10)), 0, 10)
     assert sources == (("a", 10),)
+
+
+def test_finished_duplicate_keeps_the_first_builder(tmp_path, monkeypatch):
+    """A finish-time registration must not take over a known builder.
+
+    b's prompt is fully cached from a's finished run and b decodes the same
+    output. Decode generation is not evidence of eviction, so a stays the
+    builder of the shared output position - the cache keeps a's copy, which
+    was inserted first.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    shared = list(range(100, 110))
+    a = request("a", shared + [1])
+    schedule(tracer, extend_batch(1, a, prefix_len=0, extend_len=11, chunked=False))
+    finish(tracer, 1, a, [7, 8])
+
+    b = request("b", shared + [1], cached=11)  # identical, fully cached prompt
+    schedule(tracer, extend_batch(2, b, prefix_len=11, extend_len=0, chunked=False))
+    assert owner(tracer, 2)["prefix_sources"] == [["a", 11]]
+    tracer.on_result(NS(forward_iter=2))
+    decode = extend_batch(3, b, prefix_len=11, extend_len=1, chunked=False)
+    decode.forward_mode, decode.decoding_reqs = Mode.MIXED, [b]
+    schedule(tracer, decode)
+    finish(tracer, 3, b, [7, 8])
+
+    seq = array("q", shared + [1, 7])
+    assert tracer.provenance.sources((None, None), seq, 11, 12) == (("a", 1),)
