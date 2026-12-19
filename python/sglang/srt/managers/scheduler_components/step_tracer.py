@@ -575,7 +575,7 @@ class SchedulerStepTracer:
                         req.rid, "finish", outcome=type(req.finished_reason).__name__
                     )
                     self.known.remove(req.rid)
-                self._register_output(req)
+                self._register_output(req, batch.forward_iter)
                 self.recompute_ranges.pop(req.rid, None)
                 self.prefilled_to.pop(req.rid, None)
                 self.matched_through.pop(req.rid, None)
@@ -592,7 +592,7 @@ class SchedulerStepTracer:
         self._evicted_seen = self._evicted_total()
         self._marker("prefix_cache_reset")
 
-    def _register_output(self, req):
+    def _register_output(self, req, step):
         """Record a finished request as builder of the tokens it generated.
 
         SGLang caches a request's output when it finishes, and only then are
@@ -611,11 +611,13 @@ class SchedulerStepTracer:
         held = max(right for _, right in ranges)
         decoded_from = self.prefilled_to.get(req.rid, 0)
         if decoded_from < held <= len(seq):
-            # Cached by now (this runs in on_result), so a later request that
-            # computes these tokens again means they were evicted.
-            step = self.cached_through
+            # Judge against the cache as this request matched it (see
+            # _prefix_sources): a copy cached since the match is a
+            # duplicate - the cache keeps the first-inserted copy.
+            matched = self.matched_through.get(req.rid, self.scheduled_through)
             self.provenance.register(
-                namespace(req), seq, decoded_from, held, req.rid, step=step, cached_through=step
+                namespace(req), seq, decoded_from, held, req.rid,
+                step=step, cached_through=matched,
             )
 
     def on_idle(self):
