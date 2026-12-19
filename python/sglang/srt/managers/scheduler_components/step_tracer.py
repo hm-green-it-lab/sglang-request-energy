@@ -45,12 +45,27 @@ class OwnerSnapshot:
     # Who computed the newly reused tokens: ((builder rid or None, tokens), ...),
     # summing to cached_tokens - prior_prefix_tokens. None = builder unknown.
     prefix_sources: tuple = ()
+    # Whether the engine populates a shared prefix cache at all. Without it,
+    # computed prompt tokens build nothing reusable, so no build role exists.
+    prefix_caching: bool = True
 
     def native(self, step_id):
         return {"kind": "owner", "step_id": step_id, **asdict(self)}
 
     def canonical(self):
         n = self.selected_tokens
+        # Shared-prefix role for builder-pays attribution, mirroring the vLLM
+        # tracer: the cache-supplied prompt tokens are the hit, the prompt
+        # tokens this step computes are the build, and building wins a step
+        # that does both. Without a prefix cache there is no build to charge
+        # and the fields stay absent, as the protocol expects.
+        hit = self.req_cached_tokens
+        built = n if self.phase == "prefill" else 0
+        if self.prefix_caching:
+            role = "build" if built else ("hit" if hit else None)
+            build_tokens, hit_tokens = built, hit
+        else:
+            role = build_tokens = hit_tokens = None
         return {
             "request_id": self.rid,
             "phase": self.phase,
@@ -63,6 +78,9 @@ class OwnerSnapshot:
             # what this request held from earlier steps.
             "cache_reused_tokens": self.cached_tokens - self.prior_prefix_tokens,
             "prefix_sources": [[builder, count] for builder, count in self.prefix_sources],
+            "prefix_role": role,
+            "prefix_build_tokens": build_tokens,
+            "prefix_hit_tokens": hit_tokens,
             "radix_cache_hits_total": self.req_cached_tokens,
             "retraction_count": self.retraction_count,
             "is_chunked": self.is_chunked,
@@ -134,7 +152,8 @@ class NoopStepTracer:
 
 class SchedulerStepTracer:
     def __init__(
-        self, *, gpu_id, enable_overlap, forward_stream, supported_profile, tree_cache=None
+        self, *, gpu_id, enable_overlap, forward_stream, supported_profile, tree_cache=None,
+        prefix_caching=True,
     ):
         try:
             from request_energy import clock
@@ -171,6 +190,9 @@ class SchedulerStepTracer:
         # matches the prefix cache; later chunks keep that view.
         self.matched_through = {}
         self.tree_cache = tree_cache
+        # Whether computed prompt tokens populate a shared prefix cache;
+        # without it no owner carries a build role (see OwnerSnapshot).
+        self.prefix_caching = prefix_caching
         self._evicted_seen = self._evicted_total()
         self.counters = {
             "prefix_reused_tokens": 0,
@@ -373,6 +395,7 @@ class SchedulerStepTracer:
                     recompute_tokens=repeated,
                     prior_prefix_tokens=prior_prefix,
                     prefix_sources=sources,
+                    prefix_caching=self.prefix_caching,
                 )
             )
         snapshot = StepSnapshot(
@@ -443,8 +466,6 @@ class SchedulerStepTracer:
         return self._execution_scope(batch, "sampling", begin=True)
 
     def _begin(self, batch, work_kind):
-        from request_energy.instrumentation import sampling_owners
-
         with self._lock:
             entry = self.prepared[batch.forward_iter]
             if work_kind in entry["started"]:
@@ -453,7 +474,7 @@ class SchedulerStepTracer:
             snapshot = entry["snapshot"]
             owners = [o.canonical() for o in snapshot.owners]
         if work_kind == "sampling":
-            owners = sampling_owners(owners)
+            owners = _sampling_owners(owners)
         # Do not hold the snapshot lock while entering the timer: its resolver
         # invokes our callback under the timer lock (the opposite lock order).
         self.device.begin(
@@ -714,8 +735,35 @@ def _snapshot_owners(batch):
     return [o.canonical() for o in owners], supported
 
 
+def _sampling_owners(owners):
+    """Canonical owners for the sampling interval of a step.
+
+    sampling_owners zeroes the token work the sampler does not do. The
+    shared-prefix fields need the same treatment: the build is recorded in
+    the forward interval, and carried into the sampling interval it would
+    count twice in SEAM's activity vector - the same hazard the vLLM tracer
+    avoids for copy_operations.
+    """
+    from request_energy.instrumentation import sampling_owners
+
+    return [
+        {
+            **owner,
+            "prefix_role": None,
+            "prefix_build_tokens": (
+                0 if owner.get("prefix_build_tokens") is not None else None
+            ),
+            "prefix_hit_tokens": (
+                0 if owner.get("prefix_hit_tokens") is not None else None
+            ),
+        }
+        for owner in sampling_owners(owners)
+    ]
+
+
 def create_step_tracer(
-    *, gpu_id, device, enable_overlap, forward_stream, supported_profile=True, tree_cache=None
+    *, gpu_id, device, enable_overlap, forward_stream, supported_profile=True, tree_cache=None,
+    prefix_caching=True,
 ):
     if not (envs.SGLANG_ENABLE_STEP_TRACE.get() or os.environ.get("REQUEST_ENERGY_TRACE_DIR")):
         return NoopStepTracer()
@@ -733,4 +781,5 @@ def create_step_tracer(
         forward_stream=forward_stream,
         supported_profile=True,
         tree_cache=tree_cache,
+        prefix_caching=prefix_caching,
     )

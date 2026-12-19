@@ -33,7 +33,7 @@ class Mode(Enum):
         return False
 
 
-def make_tracer(tmp_path, monkeypatch, tree_cache=None):
+def make_tracer(tmp_path, monkeypatch, tree_cache=None, prefix_caching=True):
     """A SchedulerStepTracer with stubbed SGLang modules and a synthetic timer."""
     settings = NS(
         SGLANG_ENABLE_STEP_TRACE=NS(get=lambda: True),
@@ -113,6 +113,7 @@ def make_tracer(tmp_path, monkeypatch, tree_cache=None):
         forward_stream=None,
         supported_profile=True,
         tree_cache=tree_cache,
+        prefix_caching=prefix_caching,
     )
 
 
@@ -241,6 +242,93 @@ def test_decode_after_cache_hit_reports_no_reuse(tmp_path, monkeypatch):
     decode = tracer.prepared[2]["snapshot"].owners[0]
     assert decode.phase == "decode" and decode.prior_prefix_tokens == 0
     assert decode.canonical()["cache_reused_tokens"] == 0
+
+
+def test_canonical_marks_prefix_build_and_hit_roles(tmp_path, monkeypatch):
+    tracer = make_tracer(tmp_path, monkeypatch)
+    req = NS(
+        rid="request-a",
+        beam_group=None,
+        multimodal_inputs=None,
+        cached_tokens=0,
+        retraction_count=0,
+    )
+    tracer.prepare(extend_batch(1, req, prefix_len=0, extend_len=4, chunked=False))
+    row = tracer.prepared[1]["snapshot"].owners[0].canonical()
+    assert row["prefix_role"] == "build"
+    assert row["prefix_build_tokens"] == 4
+    assert row["prefix_hit_tokens"] == 0
+
+    # A warm request builds the part it computes and hits the rest; building
+    # wins the step, as in the vLLM tracer.
+    warm = NS(
+        rid="request-b",
+        beam_group=None,
+        multimodal_inputs=None,
+        cached_tokens=2,
+        retraction_count=0,
+    )
+    tracer.prepare(extend_batch(2, warm, prefix_len=2, extend_len=2, chunked=False))
+    row = tracer.prepared[2]["snapshot"].owners[0].canonical()
+    assert row["prefix_role"] == "build"
+    assert row["prefix_build_tokens"] == 2
+    assert row["prefix_hit_tokens"] == 2
+
+    # A decode step computes no prompt tokens: the role falls back to hit.
+    mixed = extend_batch(3, warm, prefix_len=4, extend_len=1, chunked=False)
+    mixed.forward_mode, mixed.decoding_reqs = Mode.MIXED, [warm]
+    tracer.prepare(mixed)
+    row = tracer.prepared[3]["snapshot"].owners[0].canonical()
+    assert row["phase"] == "decode"
+    assert row["prefix_role"] == "hit"
+    assert row["prefix_build_tokens"] == 0
+    assert row["prefix_hit_tokens"] == 2
+
+
+def test_canonical_omits_prefix_fields_without_prefix_caching(tmp_path, monkeypatch):
+    tracer = make_tracer(tmp_path, monkeypatch, prefix_caching=False)
+    req = NS(
+        rid="request-a",
+        beam_group=None,
+        multimodal_inputs=None,
+        cached_tokens=0,
+        retraction_count=0,
+    )
+    tracer.prepare(extend_batch(1, req, prefix_len=0, extend_len=4, chunked=False))
+    row = tracer.prepared[1]["snapshot"].owners[0].canonical()
+    assert row["prefix_role"] is None
+    assert row["prefix_build_tokens"] is None
+    assert row["prefix_hit_tokens"] is None
+
+
+def test_sampling_rows_carry_no_prefix_build(tmp_path, monkeypatch):
+    tracer = make_tracer(tmp_path, monkeypatch)
+    req = NS(
+        rid="request-a",
+        beam_group=None,
+        multimodal_inputs=None,
+        cached_tokens=0,
+        retraction_count=0,
+    )
+    batch = extend_batch(1, req, prefix_len=0, extend_len=4, chunked=False)
+    tracer.prepare(batch)
+    tracer.on_launch_begin(batch)
+    tracer.on_launch_end(batch)
+    tracer.on_sample_begin(batch)
+    tracer.on_sample_end(batch)
+    tracer.device.resolve("1:forward", 1000, 1100)
+    tracer.device.resolve("1:sampling", 1300, 1400)
+    rows = {r["execution_id"]: r for r in tracer.device.resolved}
+    forward = rows["1:forward"]["owners"][0]
+    sampling = rows["1:sampling"]["owners"][0]
+    # The forward interval records the build; the sampling interval must not
+    # count it again in SEAM's activity vector.
+    assert forward["prefix_role"] == "build"
+    assert forward["prefix_build_tokens"] == 4
+    assert sampling["phase"] == "shared" and sampling["shared_work_units"] == 1
+    assert sampling["prefix_role"] is None
+    assert sampling["prefix_build_tokens"] == 0
+    assert sampling["prefix_hit_tokens"] == 0
 
 
 def test_cross_format_validator_rejects_divergent_timing(exported, monkeypatch):

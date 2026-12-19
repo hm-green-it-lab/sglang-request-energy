@@ -2546,6 +2546,7 @@ class Scheduler(
                 and self.dllm_config is None
             ),
             tree_cache=self.tree_cache,
+            prefix_caching=not self.disable_radix_cache,
         )
 
     def init_req_max_new_tokens(self, req):

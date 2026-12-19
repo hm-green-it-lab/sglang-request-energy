@@ -155,6 +155,7 @@ def runtime(monkeypatch, tmp_path):
         is_hybrid_ssm=False,
         is_hybrid_swa=False,
         dllm_config=None,
+        disable_radix_cache=False,
         tree_cache=NS(evicted_tokens_total=0),
         spec_algorithm=NS(is_none=lambda: True),
         forward_ct=0,

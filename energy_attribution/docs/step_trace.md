@@ -120,6 +120,7 @@ A step is one execution of the model over a batch.
 | `cached_tokens` | Prefix tokens reused in this step instead of recomputed: radix-cache hits, or earlier chunks of a chunked prefill. |
 | `prior_prefix_tokens` | Part of `cached_tokens` this request already held in an earlier step: its own earlier chunks, or a radix-cache hit already counted for an earlier chunk. `cached_tokens - prior_prefix_tokens` is the work newly reused from other requests in this step; the canonical trace reports that as `cache_reused_tokens`. |
 | `prefix_sources` | Who computed the newly reused tokens: `[[builder_rid, tokens], ...]` in prompt order, summing to `cached_tokens - prior_prefix_tokens`. `builder_rid` is `null` when the tracer does not know (see "Prefix provenance"). Empty for decode rows. |
+| `prefix_caching` | Whether the engine populates a shared prefix cache (radix cache not disabled). `false` means no owner carries a build role; the canonical role fields are then `null`. |
 | `req_cached_tokens` | Running total of the request's radix-cache hits. |
 | `is_chunked` | `true` if the prompt is too long for one step and this is not its last chunk. |
 | `retraction_count` | How often the request was evicted for memory and recomputed. Non-zero means some prefill work was repeated. |
@@ -137,6 +138,30 @@ Two requests ran in one pass for 22.4 ms of GPU time. One request prefilled 787
 new tokens and the other decoded one token. Together, attention read 909 earlier
 KV tokens. The step's two `owner` rows (`step_id: 31`) give the per-request
 split, which is the input for attributing that step's energy.
+
+### Shared-prefix role for builder-pays
+
+The canonical owner rows carry the per-step shared-prefix summary that
+builder-pays attribution charges (`prefix_role`, `prefix_build_tokens`,
+`prefix_hit_tokens`), derived the same way as the vLLM tracer:
+
+- `prefix_hit_tokens` is the request's running total of radix-cache hits
+  (`req_cached_tokens`): the prompt tokens the cache supplied.
+- `prefix_build_tokens` is the prompt tokens this step computed
+  (`selected_tokens` on prefill rows, 0 on decode rows).
+- `prefix_role` is `build` when the step computed prompt tokens, otherwise
+  `hit` when the request has cache hits, otherwise `null`. Building wins a
+  step that does both.
+- With prefix caching disabled all three are `null`: computed prompt tokens
+  build nothing reusable, which is a measurement condition, not a missing
+  field.
+- Sampling intervals zero all three. The build is recorded in the forward
+  interval; carried into the sampling interval it would count twice in
+  SEAM's activity vector (the same hazard the vLLM tracer avoids for
+  `copy_operations`).
+
+`prefix_sources` remains the per-token provenance; the role fields are the
+per-step summary the attribution models consume.
 
 ### Prefix provenance
 
