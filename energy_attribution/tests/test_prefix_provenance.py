@@ -469,3 +469,29 @@ def test_prompt_logprob_cap_keeps_the_first_builder_for_the_capped_tail(tmp_path
     assert tracer.provenance.sources((None, None), seq, 3, 5) == (("a", 2),)
     tracer.on_result(NS(forward_iter=2))
     assert tracer.provenance.sources((None, None), seq, 3, 5) == (("a", 2),)
+
+
+def test_chunked_logprob_cap_keeps_the_first_builder_across_chunks(tmp_path, monkeypatch):
+    """A capped match can span multiple chunks: the cap forced the whole
+    recomputed tail, not just the first chunk, so every continuation chunk
+    must keep the retained builders instead of taking over. The capped
+    status of the initial match carries across chunks and clears on
+    retraction.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    prompt = list(range(1, 11))
+    a = request("a", prompt)
+    schedule(tracer, extend_batch(1, a, prefix_len=0, extend_len=10, chunked=False))
+    tracer.on_result(NS(forward_iter=1))  # a's whole prompt is cached
+
+    # Identical prompt with logprobs from token 2: the match is capped at
+    # logprob_start_len = 2, so b recomputes [2, 10) in three chunks even
+    # though a's copies are all still cached.
+    b = request("b", prompt, cached=2, return_logprob=True, logprob_start_len=2)
+    schedule(tracer, extend_batch(2, b, prefix_len=2, extend_len=3, chunked=True))
+    assert owner(tracer, 2)["prefix_sources"] == [["a", 2]]
+    schedule(tracer, extend_batch(3, b, prefix_len=5, extend_len=3, chunked=True))
+    schedule(tracer, extend_batch(4, b, prefix_len=8, extend_len=2, chunked=False))
+
+    seq = array("q", prompt)
+    assert tracer.provenance.sources((None, None), seq, 2, 10) == (("a", 8),)

@@ -189,6 +189,10 @@ class SchedulerStepTracer:
         # Per request: scheduled_through of its first chunk, the only one that
         # matches the prefix cache; later chunks keep that view.
         self.matched_through = {}
+        # Requests whose first match hit its cap (Req._compute_max_prefix_len):
+        # the whole recomputed tail is cap-forced across all continuation
+        # chunks, so every chunk keeps retained builders (register_capped).
+        self.capped_matches: set[str] = set()
         self.tree_cache = tree_cache
         # Whether computed prompt tokens populate a shared prefix cache;
         # without it no owner carries a build role (see OwnerSnapshot).
@@ -313,7 +317,8 @@ class SchedulerStepTracer:
         matched it, not as it is now: a copy cached since is a duplicate.
         A fresh match that hit its cap recomputes the tail even when the
         cache holds it; that is not eviction evidence, so known builders
-        stay there (register_capped).
+        stay there (register_capped). The capped status carries across
+        continuation chunks and clears when the request matches again.
         """
         fresh_match = req.rid not in self.matched_through
         matched_through = self.matched_through.setdefault(req.rid, self.scheduled_through)
@@ -324,6 +329,8 @@ class SchedulerStepTracer:
             key = namespace(req)
             sources = self.provenance.sources(key, seq, start, before) if start < before else ()
             if fresh_match and before >= _max_prefix_len(req, len(seq)):
+                self.capped_matches.add(req.rid)
+            if req.rid in self.capped_matches:
                 self.provenance.register_capped(
                     key, seq, before, end, req.rid, step=step
                 )
@@ -340,6 +347,7 @@ class SchedulerStepTracer:
 
     def arrive(self, req, is_retracted=False):
         self.matched_through.pop(req.rid, None)  # A retracted request matches again.
+        self.capped_matches.discard(req.rid)
         if self.lifecycle:
             if req.rid not in self.known:
                 self.lifecycle.request(req.rid, "arrive", client_id=req.rid)
@@ -354,6 +362,7 @@ class SchedulerStepTracer:
         self.recompute_ranges.pop(req.rid, None)
         self.prefilled_to.pop(req.rid, None)
         self.matched_through.pop(req.rid, None)
+        self.capped_matches.discard(req.rid)
 
     def prepare(self, batch):
         # Reject before creating holds/snapshots: ownership flags alone cannot
@@ -610,6 +619,7 @@ class SchedulerStepTracer:
                 self.recompute_ranges.pop(req.rid, None)
                 self.prefilled_to.pop(req.rid, None)
                 self.matched_through.pop(req.rid, None)
+                self.capped_matches.discard(req.rid)
 
     def on_schedule(self):
         """Call before prefix matching: freeze which steps the cache holds."""
@@ -620,6 +630,7 @@ class SchedulerStepTracer:
         self.provenance = PrefixProvenance()
         self.prefilled_to.clear()
         self.matched_through.clear()
+        self.capped_matches.clear()
         self._evicted_seen = self._evicted_total()
         self._marker("prefix_cache_reset")
 
