@@ -387,3 +387,36 @@ def test_finish_takes_over_a_prefill_whose_result_is_still_pending(tmp_path, mon
     # b's result follows; the shadow index still names a, like the cache.
     tracer.on_result(NS(forward_iter=3))
     assert tracer.provenance.sources((None, None), seq, 3, 4) == (("a", 1),)
+
+
+def test_prepare_after_result_processing_keeps_the_matched_watermark(tmp_path, monkeypatch):
+    """With SGLANG_DISABLE_CONSECUTIVE_PREFILL_OVERLAP, event_loop_overlap
+    processes the previous result between prefix matching and prepare. The
+    provenance watermark must be the cache state at matching time (frozen by
+    on_schedule before get_next_batch_to_run), not the live cached_through at
+    prepare time: otherwise the second of two adjacent prefills that both
+    missed a shared prefix takes over the builder although the cache keeps
+    the first-inserted copy.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", [1, 2, 3])
+    b = request("b", [1, 2, 3])
+
+    # Iteration 1: a's prefill is scheduled, matched (miss) and prepared.
+    tracer.on_schedule()
+    tracer.prepare(extend_batch(1, a, prefix_len=0, extend_len=3, chunked=False))
+
+    # Iteration 2 (overlap disabled for consecutive prefills): b is scheduled
+    # and matched against the same cache state (a's result is still queued,
+    # so b misses too) ...
+    tracer.on_schedule()
+    # ... then a's result is processed before b's prepare runs.
+    tracer.on_result(NS(forward_iter=1))
+    tracer.prepare(extend_batch(2, b, prefix_len=0, extend_len=3, chunked=False))
+
+    seq = array("q", [1, 2, 3])
+    assert tracer.provenance.sources((None, None), seq, 0, 3) == (("a", 3),)
+
+    # b's result follows; the cache inserted a's copy first, so a stays.
+    tracer.on_result(NS(forward_iter=2))
+    assert tracer.provenance.sources((None, None), seq, 0, 3) == (("a", 3),)
