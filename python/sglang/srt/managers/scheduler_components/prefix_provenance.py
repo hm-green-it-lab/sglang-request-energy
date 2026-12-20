@@ -11,7 +11,10 @@ cache holds.
 The engine computes only tokens its cache does not hold. So a request that
 computes tokens the index already credited, after that computation had been
 cached, means the earlier copy was evicted: the new request takes over, and
-later hits reuse its copy. Two requests computing the same tokens before
+later hits reuse its copy - unless the match cap forced the recomputation
+(Req._compute_max_prefix_len stops at input_len - 1, earlier for prompt
+logprobs), in which case the insert keeps the first copy and the builder
+stays (register_capped). Two requests computing the same tokens before
 either is cached (in the same step, or adjacent steps under the overlap
 scheduler) are duplicates: the cache keeps the copy inserted first, so its
 builder must stay - see register and register_finished for how each
@@ -28,6 +31,10 @@ Limits, by design:
   evidence of eviction. A copy inserted and then evicted before a finishing
   request's copy enters is not observable: the provenance keeps the earlier
   builder although the cache holds the newer copy.
+- A cap-forced tail recomputation whose copy was in fact evicted is
+  indistinguishable from one whose copy is still cached (the match hit its
+  cap either way): the provenance keeps the earlier builder although the
+  cache adopted the new copy.
 """
 
 from __future__ import annotations
@@ -162,6 +169,30 @@ class PrefixProvenance:
             if node.step is None:
                 return False
             return node.step > inserted_through and node.step != step
+
+        self._register(namespace, seq, start, end, builder, step, takes_over)
+
+    def register_capped(
+        self,
+        namespace: Hashable,
+        seq: array,
+        start: int,
+        end: int,
+        builder: str,
+        step: int | None = None,
+    ) -> None:
+        """Record builder for positions the match cap forced it to recompute.
+
+        Req._compute_max_prefix_len caps a match at input_len - 1 (earlier
+        for prompt logprobs), so a request recomputes its tail even when the
+        cache holds it. That recomputation is not evidence of eviction: the
+        insert keeps the first copy and frees the duplicates
+        (radix_cache._insert_cache), so known builders stay and only unknown
+        positions are filled.
+        """
+
+        def takes_over(node: _Node) -> bool:
+            return node.builder is None
 
         self._register(namespace, seq, start, end, builder, step, takes_over)
 

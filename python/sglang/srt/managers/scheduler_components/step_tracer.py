@@ -311,7 +311,11 @@ class SchedulerStepTracer:
 
         Tokens already credited are judged against the cache as the request
         matched it, not as it is now: a copy cached since is a duplicate.
+        A fresh match that hit its cap recomputes the tail even when the
+        cache holds it; that is not eviction evidence, so known builders
+        stay there (register_capped).
         """
+        fresh_match = req.rid not in self.matched_through
         matched_through = self.matched_through.setdefault(req.rid, self.scheduled_through)
         seq = token_ids(req)
         if seq is None:
@@ -319,9 +323,14 @@ class SchedulerStepTracer:
         else:
             key = namespace(req)
             sources = self.provenance.sources(key, seq, start, before) if start < before else ()
-            self.provenance.register(
-                key, seq, before, end, req.rid, step=step, cached_through=matched_through
-            )
+            if fresh_match and before >= _max_prefix_len(req, len(seq)):
+                self.provenance.register_capped(
+                    key, seq, before, end, req.rid, step=step
+                )
+            else:
+                self.provenance.register(
+                    key, seq, before, end, req.rid, step=step, cached_through=matched_through
+                )
             self.prefilled_to[req.rid] = max(self.prefilled_to.get(req.rid, 0), end)
         self.counters["prefix_reused_tokens"] += sum(count for _, count in sources)
         self.counters["prefix_unknown_builder_tokens"] += sum(
@@ -683,6 +692,22 @@ class SchedulerStepTracer:
                         prefix_provenance=dict(self.counters),
                     )
                     self.health_path.write_text(json.dumps(health) + "\n")
+
+
+def _max_prefix_len(req, input_len):
+    """Mirror of Req._compute_max_prefix_len: the longest prefix a fresh
+    match may reuse. The tail beyond it is recomputed even on a full hit,
+    so recomputing it says nothing about eviction. Keep in sync with the
+    engine method; the streaming-session logprob override has already
+    run by the time prepare sees the request.
+    """
+    max_prefix_len = input_len - 1
+    dllm = getattr(req, "dllm_config", None)
+    if dllm is not None and dllm.requires_separate_context_encoding:
+        max_prefix_len = min(max_prefix_len, req.dllm_block_offset)
+    if getattr(req, "return_logprob", False) and getattr(req, "logprob_start_len", -1) >= 0:
+        max_prefix_len = min(max_prefix_len, req.logprob_start_len)
+    return max(max_prefix_len, 0)
 
 
 def _snapshot_native_owners(batch):

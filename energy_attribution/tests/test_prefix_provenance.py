@@ -79,7 +79,7 @@ def test_index_reports_unknown_tokens_and_keeps_namespaces_apart(monkeypatch):
 # -- Wired into the step tracer ---------------------------------------------
 
 
-def request(rid, prompt, output=(), cached=0):
+def request(rid, prompt, output=(), cached=0, return_logprob=False, logprob_start_len=-1):
     return NS(
         rid=rid,
         beam_group=None,
@@ -91,6 +91,8 @@ def request(rid, prompt, output=(), cached=0):
         output_ids=array("q", output),
         cached_tokens=cached,
         retraction_count=0,
+        return_logprob=return_logprob,
+        logprob_start_len=logprob_start_len,
         finished=lambda: False,
         finished_reason=None,
     )
@@ -420,3 +422,50 @@ def test_prepare_after_result_processing_keeps_the_matched_watermark(tmp_path, m
     # b's result follows; the cache inserted a's copy first, so a stays.
     tracer.on_result(NS(forward_iter=2))
     assert tracer.provenance.sources((None, None), seq, 0, 3) == (("a", 3),)
+
+
+def test_identical_prompt_keeps_the_first_builder_for_the_capped_tail(tmp_path, monkeypatch):
+    """Req._compute_max_prefix_len caps a match at input_len - 1, so an
+    identical prompt recomputes its last token even when the cache holds
+    the whole prompt. That recomputation is forced, not eviction evidence:
+    the insert keeps the first copy and frees the duplicates
+    (radix_cache._insert_cache), so the builder must stay.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", [1, 2, 3])
+    schedule(tracer, extend_batch(1, a, prefix_len=0, extend_len=3, chunked=False))
+    tracer.on_result(NS(forward_iter=1))  # a's whole prompt is cached
+
+    # Identical prompt: the match is capped at input_len - 1 = 2, so b
+    # recomputes the last token although a's copy is still cached.
+    b = request("b", [1, 2, 3], cached=2)
+    schedule(tracer, extend_batch(2, b, prefix_len=2, extend_len=1, chunked=False))
+    assert owner(tracer, 2)["prefix_sources"] == [["a", 2]]
+
+    seq = array("q", [1, 2, 3])
+    assert tracer.provenance.sources((None, None), seq, 2, 3) == (("a", 1),)
+    tracer.on_result(NS(forward_iter=2))
+    assert tracer.provenance.sources((None, None), seq, 2, 3) == (("a", 1),)
+
+
+def test_prompt_logprob_cap_keeps_the_first_builder_for_the_capped_tail(tmp_path, monkeypatch):
+    """With return_logprob and logprob_start_len the match cap is earlier
+    than input_len - 1; the recomputed tail is likewise forced, not
+    eviction evidence, so the first builder keeps it.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", [1, 2, 3, 4, 5])
+    schedule(tracer, extend_batch(1, a, prefix_len=0, extend_len=5, chunked=False))
+    tracer.on_result(NS(forward_iter=1))  # a's whole prompt is cached
+
+    # Identical prompt with logprobs from position 3: the match is capped
+    # at logprob_start_len = 3, so b recomputes positions 3 and 4 although
+    # a's copies are still cached.
+    b = request("b", [1, 2, 3, 4, 5], cached=3, return_logprob=True, logprob_start_len=3)
+    schedule(tracer, extend_batch(2, b, prefix_len=3, extend_len=2, chunked=False))
+    assert owner(tracer, 2)["prefix_sources"] == [["a", 3]]
+
+    seq = array("q", [1, 2, 3, 4, 5])
+    assert tracer.provenance.sources((None, None), seq, 3, 5) == (("a", 2),)
+    tracer.on_result(NS(forward_iter=2))
+    assert tracer.provenance.sources((None, None), seq, 3, 5) == (("a", 2),)
