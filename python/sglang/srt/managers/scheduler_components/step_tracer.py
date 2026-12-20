@@ -371,7 +371,8 @@ class SchedulerStepTracer:
         if not supported:
             raise RuntimeError(
                 "Tracing requires dense text EXTEND/MIXED/DECODE batches; "
-                "speculation, beams, multimodal and other forward modes are unsupported"
+                "speculation, beams, multimodal, streaming sessions and other "
+                "forward modes are unsupported"
             )
         if self.device.health()["error"]:
             raise RuntimeError("GPU trace resolver failed")
@@ -729,6 +730,13 @@ def _snapshot_native_owners(batch):
         getattr(r, "beam_group", None) is not None or r.multimodal_inputs is not None
         for r in batch.reqs
     ):
+        return (), False
+    if any(
+        getattr(getattr(r, "session", None), "streaming", False) for r in batch.reqs
+    ):
+        # Streaming sessions restore KV from their own session slot, not the
+        # global radix cache this provenance index models; reject until
+        # session-slot provenance is tracked.
         return (), False
     if batch.forward_mode.is_decode():
         if batch.seq_lens_cpu is None:

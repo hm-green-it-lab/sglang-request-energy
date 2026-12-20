@@ -264,7 +264,7 @@ def test_unsupported_profiles_are_rejected_at_tracer_initialization(runtime, mod
     assert not runtime.events
 
 
-@pytest.mark.parametrize("unsupported", ["beam", "multimodal", "speculation", "split", "prebuilt"])
+@pytest.mark.parametrize("unsupported", ["beam", "multimodal", "speculation", "split", "prebuilt", "streaming"])
 def test_unsupported_batch_is_rejected_before_holds_or_gpu_work(runtime, unsupported):
     s, batch = runtime.scheduler, runtime.batch
     s.init_step_tracer()
@@ -274,6 +274,8 @@ def test_unsupported_batch_is_rejected_before_holds_or_gpu_work(runtime, unsuppo
         batch.reqs[0].multimodal_inputs = object()
     elif unsupported == "speculation":
         batch.spec_algorithm = NS(is_none=lambda: False)
+    elif unsupported == "streaming":
+        batch.reqs[0].session = NS(streaming=True)
     else:
         batch.forward_mode = Mode.SPLIT if unsupported == "split" else Mode.PREBUILT
     with pytest.raises(RuntimeError, match="dense text EXTEND/MIXED/DECODE"):
