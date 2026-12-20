@@ -35,6 +35,13 @@ Limits, by design:
   indistinguishable from one whose copy is still cached (the match hit its
   cap either way): the provenance keeps the earlier builder although the
   cache adopted the new copy.
+- Abort-time cache insertion is not observed: release_kv_cache can insert a
+  released request's owned tokens into the tree, while abort() only clears
+  per-request state. The measured workloads (W1-W6 replayed by aiperf) do
+  not trigger aborts - no client cancels, request-timeout envs default off,
+  queue limit not reached - so this does not affect the measured runs;
+  deployments with client cancels or request timeouts can see
+  unknown-builder reports for abort-released tokens.
 """
 
 from __future__ import annotations

@@ -377,6 +377,19 @@ class SchedulerStepTracer:
                 self.lifecycle.request(req.rid, "release")
 
     def abort(self, req):
+        """Drop the request's match and chunk state on abort.
+
+        Shadow nodes the request already registered stay: tokens cached
+        before the abort remain in the radix cache and keep their builder,
+        and recomputation after an abort heals over via the watermark rule.
+        Tokens the engine inserts at release time (release_kv_cache with
+        is_insert) are not observed here. The measured workloads (W1-W6
+        replayed by aiperf) do not abort requests - no client cancels,
+        request-timeout envs default off, queue limit not reached - so this
+        divergence does not arise in the measured runs; deployments with
+        client cancels or request timeouts can see unknown-builder reports
+        for abort-released tokens.
+        """
         if self.lifecycle and req.rid in self.known:
             self.lifecycle.request(req.rid, "cancel", outcome="aborted")
         self.known.discard(req.rid)
