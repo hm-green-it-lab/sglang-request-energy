@@ -1919,6 +1919,7 @@ class Scheduler(
                 continue
 
             # Get the next batch to run
+            self.step_tracer.on_schedule()
             plan = self.get_next_batch_to_run(
                 running_batch=self.running_batch, last_batch=self.last_batch
             )
@@ -1965,6 +1966,7 @@ class Scheduler(
                 continue
 
             # Get the next batch to run
+            self.step_tracer.on_schedule()
             plan = self.get_next_batch_to_run(
                 running_batch=self.running_batch, last_batch=self.last_batch
             )
@@ -2543,6 +2545,8 @@ class Scheduler(
                 and not self.is_hybrid_swa
                 and self.dllm_config is None
             ),
+            tree_cache=self.tree_cache,
+            prefix_caching=not self.disable_radix_cache,
         )
 
     def init_req_max_new_tokens(self, req):
@@ -3564,6 +3568,10 @@ class Scheduler(
             self.handle_embedding_request(tokenized_req)
 
     def stash_chunked_request(self, req: Req):
+        # The chunk's tokens enter the radix cache only now, one scheduling
+        # iteration after their result was processed; the tracer defers the
+        # provenance registration of middle chunks to this moment.
+        self.step_tracer.on_chunk_stash(req)
         if self.disaggregation_mode == DisaggregationMode.PREFILL:
             self.cache_unfinished_disagg_prefill(req, chunked=True)
         else:
@@ -5230,6 +5238,7 @@ class Scheduler(
             self.cur_batch_for_debug = None
             self.last_batch = None
             self.tree_cache.reset()
+            self.step_tracer.on_cache_reset()
             self.req_to_token_pool.clear()
             self.token_to_kv_pool_allocator.clear()
             self.req_to_token_pool.reset_aux_cache_allocator()
