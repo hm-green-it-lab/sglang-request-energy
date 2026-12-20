@@ -660,35 +660,22 @@ class SchedulerStepTracer:
         copy was evicted and the stash adopts the new one. Copies still
         pending (step above cached_through) insert after the stash and yield
         - under overlap the stash runs before the previous result is
-        processed, without overlap after it. Cap-forced positions (the match
-        hit its cap) are not eviction evidence and keep known builders.
+        processed, without overlap after it. For cap-forced stashes (the
+        match hit its cap) the eviction inference is disabled (match_through
+        None): recomputation there is not eviction evidence, but pending
+        registrations still yield to the stash because it inserts first.
         """
         pending = self.pending_chunks.pop(req.rid, None)
         if pending is None:
             return
         key, seq, start, end, step, match_through = pending
-        inserted_through = self.cached_through
         entry = self.matched_through.get(req.rid)
         matched_capped = entry[1] if entry is not None else False
-        if matched_capped:
-            # Cap-forced tail: recomputation is not eviction evidence and
-            # the insert retains existing copies, so known builders stay.
-            cap = _max_prefix_len(req, len(seq))
-            split = min(end, max(start, cap))
-            if split < end:
-                self.provenance.register_capped(
-                    key, seq, split, end, req.rid, step=step
-                )
-            if start < split:
-                self.provenance.register_stashed(
-                    key, seq, start, split, req.rid, step,
-                    inserted_through, match_through,
-                )
-        else:
-            self.provenance.register_stashed(
-                key, seq, start, end, req.rid, step,
-                inserted_through, match_through,
-            )
+        self.provenance.register_stashed(
+            key, seq, start, end, req.rid, step,
+            self.cached_through,
+            None if matched_capped else match_through,
+        )
 
     def on_cache_reset(self):
         """flush_cache emptied the prefix cache: start provenance afresh."""

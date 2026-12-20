@@ -615,3 +615,53 @@ def test_stashed_chunk_takes_over_evicted_copy(tmp_path, monkeypatch):
 
     seq = array("q", [1, 2, 3, 4, 5, 6])
     assert tracer.provenance.sources((None, None), seq, 0, 3) == (("b", 3),)
+
+
+def _capped_chunk_and_short_batch(a, b, step=1):
+    """A logprob-capped middle chunk (a) followed by a same-step short
+    prefill (b) computing the same prompt from scratch."""
+    return NS(
+        forward_iter=step,
+        forward_mode=Mode.EXTEND,
+        reqs=[a, b],
+        spec_algorithm=NS(is_none=lambda: True),
+        beam_tail=None,
+        prefix_lens=[2, 0],
+        extend_lens=[2, 6],
+        decoding_reqs=[],
+        chunked_req=a,
+    )
+
+
+def test_capped_stash_takes_over_pending_short_prefill_with_overlap(tmp_path, monkeypatch):
+    """Overlap enabled: a logprob-capped middle chunk is stashed before the
+    same-step short prefill's result is processed, so the cache retains the
+    chunk's slots for their shared suffix. The capped stash must replace the
+    short prefill's pending prepare-time registration, not preserve it.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", [1, 2, 3, 4, 5, 6], cached=2, return_logprob=True, logprob_start_len=2)
+    b = request("b", [1, 2, 3, 4, 5, 6])
+    schedule(tracer, _capped_chunk_and_short_batch(a, b))
+    tracer.on_chunk_stash(a)  # stash BEFORE b's result of step 1 is processed
+
+    seq = array("q", [1, 2, 3, 4, 5, 6])
+    assert tracer.provenance.sources((None, None), seq, 2, 4) == (("a", 2),)
+    tracer.on_result(NS(forward_iter=1))
+    assert tracer.provenance.sources((None, None), seq, 2, 4) == (("a", 2),)
+
+
+def test_capped_stash_preserves_result_cached_first_without_overlap(tmp_path, monkeypatch):
+    """Overlap disabled: the short prefill's result is processed before the
+    capped chunk's stash, so the cache retains the short prefill's copy and
+    the stash must preserve its (already-inserted) registration.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", [1, 2, 3, 4, 5, 6], cached=2, return_logprob=True, logprob_start_len=2)
+    b = request("b", [1, 2, 3, 4, 5, 6])
+    schedule(tracer, _capped_chunk_and_short_batch(a, b))
+    tracer.on_result(NS(forward_iter=1))  # b's result processed and cached first
+    tracer.on_chunk_stash(a)
+
+    seq = array("q", [1, 2, 3, 4, 5, 6])
+    assert tracer.provenance.sources((None, None), seq, 2, 4) == (("b", 2),)
