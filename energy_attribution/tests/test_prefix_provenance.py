@@ -581,3 +581,37 @@ def test_stashed_chunk_takes_over_pending_result_with_overlap(tmp_path, monkeypa
     assert tracer.provenance.sources((None, None), seq, 2, 4) == (("a", 2),)
     tracer.on_result(NS(forward_iter=1))
     assert tracer.provenance.sources((None, None), seq, 2, 4) == (("a", 2),)
+
+
+def test_stashed_chunk_takes_over_evicted_copy(tmp_path, monkeypatch):
+    """A's cached prefix is evicted and B recomputes it in a middle chunk.
+    At the stash the cache adopts B's tokens (A's nodes are gone), so the
+    deferred registration must take over from A via the original match
+    watermark - not preserve A merely because its step is at or below
+    inserted_through.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", [1, 2, 3, 4, 5, 6])
+    schedule(tracer, extend_batch(1, a, prefix_len=0, extend_len=6, chunked=False))
+    tracer.on_result(NS(forward_iter=1))  # a's prompt cached (step 1)
+
+    # A's copy is evicted (not observable to the tracer). B's match misses
+    # because the nodes are gone; B recomputes [0, 3) as a middle chunk.
+    b = request("b", [1, 2, 3, 4, 5, 6])
+    batch = NS(
+        forward_iter=2,
+        forward_mode=Mode.EXTEND,
+        reqs=[b],
+        spec_algorithm=NS(is_none=lambda: True),
+        beam_tail=None,
+        prefix_lens=[0],
+        extend_lens=[3],
+        decoding_reqs=[],
+        chunked_req=b,
+    )
+    schedule(tracer, batch)  # match watermark frozen at cached_through = 1
+    tracer.on_result(NS(forward_iter=2))
+    tracer.on_chunk_stash(b)  # stash adopts b's tokens; a's nodes are gone
+
+    seq = array("q", [1, 2, 3, 4, 5, 6])
+    assert tracer.provenance.sources((None, None), seq, 0, 3) == (("b", 3),)

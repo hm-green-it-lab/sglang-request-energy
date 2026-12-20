@@ -205,6 +205,7 @@ class PrefixProvenance:
         builder: str,
         step: int,
         inserted_through: int,
+        match_through: int,
     ) -> None:
         """Record a chunked-prefill middle chunk whose tokens enter the cache
         only now, at the stash in the next scheduling iteration.
@@ -212,14 +213,25 @@ class PrefixProvenance:
         Middle chunks are cached one iteration after their result is
         processed, so their prepare-time registration would lead the actual
         insertion and misresolve duplicates. This registration resolves in
-        insertion order instead: `inserted_through` is the last step whose
-        result had been processed (and whose copies are therefore in the
-        cache) when the stash ran. A known position is taken over only if its
-        recorded computation inserts after this stash (a result still
-        pending, step above `inserted_through`); copies already inserted stay.
-        Unlike register_finished there is no same-step exception: a same-step
-        row prepared earlier in the batch still inserts after the stash when
-        its result is processed later (overlap), so it must yield.
+        insertion order instead, using two watermarks carried from the
+        request's original match:
+
+        - `inserted_through` is the last step whose result had been processed
+          when the stash ran. A known position whose computation is still
+          pending (step above it) inserts after this stash and yields.
+        - `match_through` is the cache watermark of the request's original
+          match. A known position whose computation was cached by then (step
+          at or below it) was in the cache when the request matched; since
+          the request nevertheless recomputes the position (and the match
+          was not cap-forced there - cap-forced ranges are routed to
+          register_capped by the caller), that copy was evicted and this
+          stash adopts the new one, so it takes over.
+
+        Copies already inserted before the stash whose computation postdates
+        the original match (duplicates registered after it) stay. Unlike
+        register_finished there is no same-step exception: a same-step row
+        prepared earlier in the batch still inserts after the stash when its
+        result is processed later (overlap), so it must yield.
         """
 
         def takes_over(node: _Node) -> bool:
@@ -227,7 +239,9 @@ class PrefixProvenance:
                 return True
             if node.step is None:
                 return False
-            return node.step > inserted_through
+            if node.step > inserted_through:
+                return True
+            return node.step <= match_through
 
         self._register(namespace, seq, start, end, builder, step, takes_over)
 

@@ -197,9 +197,10 @@ class SchedulerStepTracer:
         # chunks, so every chunk keeps retained builders (register_capped).
         self.capped_matches: set[str] = set()
         # Middle chunks of a chunked prefill, keyed by rid: (key, seq, start,
-        # end, step) of the range the chunk computes. Middle chunks enter the
-        # cache only at the stash in the next scheduling iteration, so their
-        # registration is deferred to on_chunk_stash instead of happening here.
+        # end, step, match_through) of the range the chunk computes, with the
+        # original match watermark. Middle chunks enter the cache only at the
+        # stash in the next scheduling iteration, so their registration is
+        # deferred to on_chunk_stash instead of happening here.
         self.pending_chunks: dict[str, tuple] = {}
         self.tree_cache = tree_cache
         # Whether computed prompt tokens populate a shared prefix cache;
@@ -342,7 +343,9 @@ class SchedulerStepTracer:
             if fresh_match and before >= _max_prefix_len(req, len(seq)):
                 self.capped_matches.add(req.rid)
             if chunked:
-                self.pending_chunks[req.rid] = (key, seq, before, end, step)
+                self.pending_chunks[req.rid] = (
+                    key, seq, before, end, step, matched_through,
+                )
             elif req.rid in self.capped_matches:
                 self.provenance.register_capped(
                     key, seq, before, end, req.rid, step=step
@@ -647,20 +650,41 @@ class SchedulerStepTracer:
         """Call when a chunked prefill's middle chunk is stashed into the
         cache (stash_chunked_request, at the next scheduling iteration).
 
-        Registers the chunk's deferred range in insertion order: copies whose
-        results were already processed (step at or below the live
-        cached_through) inserted before this stash and stay; copies still
-        pending (step above it) insert after and yield — under overlap the
-        stash runs before the previous result is processed, without overlap
-        after it.
+        Registers the chunk's deferred range in insertion order, carrying
+        the original match watermark: copies whose results were already
+        processed (step at or below the live cached_through) inserted before
+        this stash and stay, unless their copy was cached at the original
+        match and the request nevertheless recomputes the position - that
+        copy was evicted and the stash adopts the new one. Copies still
+        pending (step above cached_through) insert after the stash and yield
+        - under overlap the stash runs before the previous result is
+        processed, without overlap after it. Cap-forced positions (the match
+        hit its cap) are not eviction evidence and keep known builders.
         """
         pending = self.pending_chunks.pop(req.rid, None)
         if pending is None:
             return
-        key, seq, start, end, step = pending
-        self.provenance.register_stashed(
-            key, seq, start, end, req.rid, step, self.cached_through
-        )
+        key, seq, start, end, step, match_through = pending
+        inserted_through = self.cached_through
+        if req.rid in self.capped_matches:
+            # Cap-forced tail: recomputation is not eviction evidence and
+            # the insert retains existing copies, so known builders stay.
+            cap = _max_prefix_len(req, len(seq))
+            split = min(end, max(start, cap))
+            if split < end:
+                self.provenance.register_capped(
+                    key, seq, split, end, req.rid, step=step
+                )
+            if start < split:
+                self.provenance.register_stashed(
+                    key, seq, start, split, req.rid, step,
+                    inserted_through, match_through,
+                )
+        else:
+            self.provenance.register_stashed(
+                key, seq, start, end, req.rid, step,
+                inserted_through, match_through,
+            )
 
     def on_cache_reset(self):
         """flush_cache emptied the prefix cache: start provenance afresh."""
