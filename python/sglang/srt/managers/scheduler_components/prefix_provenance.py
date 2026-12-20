@@ -13,19 +13,21 @@ computes tokens the index already credited, after that computation had been
 cached, means the earlier copy was evicted: the new request takes over, and
 later hits reuse its copy. Two requests computing the same tokens before
 either is cached (in the same step, or adjacent steps under the overlap
-scheduler) are duplicates: the cache keeps the copy inserted first, so the
-first registered builder stays.
+scheduler) are duplicates: the cache keeps the copy inserted first, so its
+builder must stay - see register and register_finished for how each
+registration path resolves that.
 
 Limits, by design:
 - It only knows what the tracer saw. Tokens cached before tracing started,
   or never registered, are reported with builder None.
 - It never forgets: memory grows with the distinct tokens of a run (8 bytes
   per token).
-- Finish-time registration of decode-generated tokens mirrors the cache's
-  first-insert-wins, because generation is not evidence of eviction. If an
-  earlier copy was evicted and an identical sequence is regenerated
-  afterwards, the provenance keeps the earlier builder although the cache
-  holds the newer copy.
+- Finish-time registration of decode-generated tokens resolves duplicates
+  in cache insertion order (results are processed in step order, so the
+  copy whose result is processed first wins), because generation is not
+  evidence of eviction. A copy inserted and then evicted before a finishing
+  request's copy enters is not observable: the provenance keeps the earlier
+  builder although the cache holds the newer copy.
 """
 
 from __future__ import annotations
@@ -104,8 +106,6 @@ class PrefixProvenance:
         builder: str,
         step: int | None = None,
         cached_through: int | None = None,
-        *,
-        takeover: bool = True,
     ) -> None:
         """Record that builder computed positions [start, end) of seq in step.
 
@@ -119,22 +119,62 @@ class PrefixProvenance:
         first, so its builder stays. Without step information the new
         builder always takes over.
 
-        With takeover=False the new builder never replaces a known one: only
-        positions without a known builder are filled. That mirrors the
-        cache's first-insert-wins and is what decode-generated ranges use,
-        because generating a token is not evidence that an earlier copy was
-        evicted (decode generates regardless of cache state).
-
         Positions before start keep their builder; unknown ones get None
         (someone computed them, but not where the tracer saw it).
         """
 
         def takes_over(node: _Node) -> bool:
-            if not takeover:
-                return node.builder is None
             if step is None or cached_through is None or node.step is None:
                 return True
             return node.step <= cached_through
+
+        self._register(namespace, seq, start, end, builder, step, takes_over)
+
+    def register_finished(
+        self,
+        namespace: Hashable,
+        seq: array,
+        start: int,
+        end: int,
+        builder: str,
+        step: int,
+        inserted_through: int,
+    ) -> None:
+        """Record a finished request as builder of its decoded positions.
+
+        A finishing request's copy enters the cache when its result is
+        processed, so registrations must resolve in cache insertion order,
+        not registration order: under the overlap scheduler a later step's
+        prefill can register first while this step's result is still
+        pending. `inserted_through` is the last step whose results were in
+        the cache just before this result was processed. A known position
+        is taken over only if its recorded computation inserts after this
+        one (a pending step later than `inserted_through`, and not this
+        step itself - same-step copies insert in batch order, which is
+        registration order). A copy already inserted (step at or before
+        `inserted_through`) stays: decoding generates regardless of cache
+        state, so it is not evidence that the earlier copy was evicted.
+        """
+
+        def takes_over(node: _Node) -> bool:
+            if node.builder is None:
+                return True
+            if node.step is None:
+                return False
+            return node.step > inserted_through and node.step != step
+
+        self._register(namespace, seq, start, end, builder, step, takes_over)
+
+    def _register(
+        self,
+        namespace: Hashable,
+        seq: array,
+        start: int,
+        end: int,
+        builder: str,
+        step: int | None,
+        takes_over,
+    ) -> None:
         end = min(end, len(seq))
         node, pos = self._root(namespace), 0
         while pos < end:

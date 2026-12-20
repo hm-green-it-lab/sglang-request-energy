@@ -588,6 +588,7 @@ class SchedulerStepTracer:
             self.lifecycle.release_hold(str(batch.forward_iter))
         # process_batch_result has inserted this step's prompts and finished
         # outputs into the prefix cache by now.
+        inserted_through = self.cached_through
         self.cached_through = max(self.cached_through, batch.forward_iter)
         for req in requests:
             if req.finished():
@@ -596,7 +597,7 @@ class SchedulerStepTracer:
                         req.rid, "finish", outcome=type(req.finished_reason).__name__
                     )
                     self.known.remove(req.rid)
-                self._register_output(req, batch.forward_iter)
+                self._register_output(req, batch.forward_iter, inserted_through)
                 self.recompute_ranges.pop(req.rid, None)
                 self.prefilled_to.pop(req.rid, None)
                 self.matched_through.pop(req.rid, None)
@@ -613,7 +614,7 @@ class SchedulerStepTracer:
         self._evicted_seen = self._evicted_total()
         self._marker("prefix_cache_reset")
 
-    def _register_output(self, req, step):
+    def _register_output(self, req, step, inserted_through):
         """Record a finished request as builder of the tokens it generated.
 
         SGLang caches a request's output when it finishes, and only then are
@@ -632,13 +633,13 @@ class SchedulerStepTracer:
         held = max(right for _, right in ranges)
         decoded_from = self.prefilled_to.get(req.rid, 0)
         if decoded_from < held <= len(seq):
-            # Decode generation is not evidence of eviction, so known
-            # builders stay and only unknown positions are filled -
-            # mirroring the cache's first-insert-wins (see register's
-            # takeover flag and the module's documented limits).
-            self.provenance.register(
+            # Decode generation is not evidence of eviction, so copies
+            # already inserted stay; a prefill registered by a still-pending
+            # later step (overlap run-ahead) inserts after this result and
+            # yields - see register_finished.
+            self.provenance.register_finished(
                 namespace(req), seq, decoded_from, held, req.rid,
-                step=step, takeover=False,
+                step, inserted_through,
             )
 
     def on_idle(self):

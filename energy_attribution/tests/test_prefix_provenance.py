@@ -356,3 +356,34 @@ def test_finished_duplicate_keeps_the_first_builder(tmp_path, monkeypatch):
 
     seq = array("q", shared + [1, 7])
     assert tracer.provenance.sources((None, None), seq, 11, 12) == (("a", 1),)
+
+
+def test_finish_takes_over_a_prefill_whose_result_is_still_pending(tmp_path, monkeypatch):
+    """Overlap run-ahead: b's prefill registers a's output token before a's
+    finishing decode result is processed. Results are processed in step
+    order, so a's copy enters the real cache first and the finish
+    registration must take over from the pending prefill, not preserve it.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", [1, 2, 3])
+    schedule(tracer, extend_batch(1, a, prefix_len=0, extend_len=3, chunked=False))
+    tracer.on_result(NS(forward_iter=1))  # a's prompt is cached
+
+    decode = extend_batch(2, a, prefix_len=3, extend_len=1, chunked=False)
+    decode.forward_mode, decode.decoding_reqs = Mode.MIXED, [a]
+    schedule(tracer, decode)  # a computes position 3; result still pending
+
+    # Overlap run-ahead: b's prefill is prepared before a's result is processed.
+    b = request("b", [1, 2, 3, 9], cached=3)
+    schedule(tracer, extend_batch(3, b, prefix_len=3, extend_len=1, chunked=False))
+    assert owner(tracer, 3)["prefix_sources"] == [["a", 3]]
+    seq = array("q", [1, 2, 3, 9])
+    assert tracer.provenance.sources((None, None), seq, 3, 4) == (("b", 1),)
+
+    # a's finishing result is processed now: its copy enters the cache first.
+    finish(tracer, 2, a, [9])
+    assert tracer.provenance.sources((None, None), seq, 3, 4) == (("a", 1),)
+
+    # b's result follows; the shadow index still names a, like the cache.
+    tracer.on_result(NS(forward_iter=3))
+    assert tracer.provenance.sources((None, None), seq, 3, 4) == (("a", 1),)
