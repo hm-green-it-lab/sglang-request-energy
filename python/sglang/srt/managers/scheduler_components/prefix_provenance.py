@@ -238,8 +238,17 @@ class PrefixProvenance:
 
 
 def token_ids(req) -> array | None:
-    """The request's tokens so far (prompt, then output), or None if unknown."""
+    """The request's tokens so far (prompt, then output), or None if unknown.
+
+    Requests whose KV must not share cache entries with ordinary token IDs
+    are excluded from token-based provenance: input_embeds requests, and
+    positional_embed_overrides requests, for which the engine disables
+    prefix matching (schedule_batch.py) while radix insertion keeps the
+    existing slots.
+    """
     if getattr(req, "input_embeds", None) is not None:
+        return None
+    if getattr(req, "positional_embed_overrides", None) is not None:
         return None
     origin = getattr(req, "origin_input_ids", None)
     if origin is None:

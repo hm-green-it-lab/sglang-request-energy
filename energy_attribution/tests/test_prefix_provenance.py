@@ -79,7 +79,8 @@ def test_index_reports_unknown_tokens_and_keeps_namespaces_apart(monkeypatch):
 # -- Wired into the step tracer ---------------------------------------------
 
 
-def request(rid, prompt, output=(), cached=0, return_logprob=False, logprob_start_len=-1):
+def request(rid, prompt, output=(), cached=0, return_logprob=False, logprob_start_len=-1,
+            positional_embed_overrides=None):
     return NS(
         rid=rid,
         beam_group=None,
@@ -93,6 +94,7 @@ def request(rid, prompt, output=(), cached=0, return_logprob=False, logprob_star
         retraction_count=0,
         return_logprob=return_logprob,
         logprob_start_len=logprob_start_len,
+        positional_embed_overrides=positional_embed_overrides,
         finished=lambda: False,
         finished_reason=None,
     )
@@ -495,3 +497,29 @@ def test_chunked_logprob_cap_keeps_the_first_builder_across_chunks(tmp_path, mon
 
     seq = array("q", prompt)
     assert tracer.provenance.sources((None, None), seq, 2, 10) == (("a", 8),)
+
+
+def test_positional_embed_overrides_are_excluded_from_provenance(tmp_path, monkeypatch):
+    """Requests with positional_embed_overrides force a cache miss (the
+    engine disables prefix matching for them: same token IDs with different
+    override vectors must not share cached KV), and radix insertion keeps
+    the existing slots. Like input_embeds requests they are excluded from
+    token-based provenance: no prefill or finish registration, and the
+    original builder keeps the tokens.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", [1, 2, 3])
+    schedule(tracer, extend_batch(1, a, prefix_len=0, extend_len=3, chunked=False))
+    tracer.on_result(NS(forward_iter=1))  # a's prompt is cached
+
+    # Identical prompt with positional embedding overrides: the engine
+    # forces a cache miss, so b recomputes everything.
+    b = request("b", [1, 2, 3], positional_embed_overrides=NS())
+    schedule(tracer, extend_batch(2, b, prefix_len=0, extend_len=3, chunked=False))
+    finish(tracer, 2, b, [7, 8])
+
+    seq = array("q", [1, 2, 3])
+    assert tracer.provenance.sources((None, None), seq, 0, 3) == (("a", 3),)
+    # b's output tokens are not registered either (excluded like input_embeds).
+    out_seq = array("q", [1, 2, 3, 7, 8])
+    assert tracer.provenance.sources((None, None), out_seq, 3, 4) == ((None, 1),)
