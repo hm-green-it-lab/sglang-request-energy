@@ -196,6 +196,41 @@ class PrefixProvenance:
 
         self._register(namespace, seq, start, end, builder, step, takes_over)
 
+    def register_stashed(
+        self,
+        namespace: Hashable,
+        seq: array,
+        start: int,
+        end: int,
+        builder: str,
+        step: int,
+        inserted_through: int,
+    ) -> None:
+        """Record a chunked-prefill middle chunk whose tokens enter the cache
+        only now, at the stash in the next scheduling iteration.
+
+        Middle chunks are cached one iteration after their result is
+        processed, so their prepare-time registration would lead the actual
+        insertion and misresolve duplicates. This registration resolves in
+        insertion order instead: `inserted_through` is the last step whose
+        result had been processed (and whose copies are therefore in the
+        cache) when the stash ran. A known position is taken over only if its
+        recorded computation inserts after this stash (a result still
+        pending, step above `inserted_through`); copies already inserted stay.
+        Unlike register_finished there is no same-step exception: a same-step
+        row prepared earlier in the batch still inserts after the stash when
+        its result is processed later (overlap), so it must yield.
+        """
+
+        def takes_over(node: _Node) -> bool:
+            if node.builder is None:
+                return True
+            if node.step is None:
+                return False
+            return node.step > inserted_through
+
+        self._register(namespace, seq, start, end, builder, step, takes_over)
+
     def _register(
         self,
         namespace: Hashable,

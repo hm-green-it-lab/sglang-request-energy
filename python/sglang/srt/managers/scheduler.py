@@ -3568,6 +3568,10 @@ class Scheduler(
             self.handle_embedding_request(tokenized_req)
 
     def stash_chunked_request(self, req: Req):
+        # The chunk's tokens enter the radix cache only now, one scheduling
+        # iteration after their result was processed; the tracer defers the
+        # provenance registration of middle chunks to this moment.
+        self.step_tracer.on_chunk_stash(req)
         if self.disaggregation_mode == DisaggregationMode.PREFILL:
             self.cache_unfinished_disagg_prefill(req, chunked=True)
         else:

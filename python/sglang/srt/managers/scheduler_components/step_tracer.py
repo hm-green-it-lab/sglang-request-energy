@@ -137,6 +137,9 @@ class NoopStepTracer:
     def on_schedule(self):
         pass
 
+    def on_chunk_stash(self, req):
+        pass
+
     def on_cache_reset(self):
         pass
 
@@ -193,6 +196,11 @@ class SchedulerStepTracer:
         # the whole recomputed tail is cap-forced across all continuation
         # chunks, so every chunk keeps retained builders (register_capped).
         self.capped_matches: set[str] = set()
+        # Middle chunks of a chunked prefill, keyed by rid: (key, seq, start,
+        # end, step) of the range the chunk computes. Middle chunks enter the
+        # cache only at the stash in the next scheduling iteration, so their
+        # registration is deferred to on_chunk_stash instead of happening here.
+        self.pending_chunks: dict[str, tuple] = {}
         self.tree_cache = tree_cache
         # Whether computed prompt tokens populate a shared prefix cache;
         # without it no owner carries a build role (see OwnerSnapshot).
@@ -309,7 +317,7 @@ class SchedulerStepTracer:
             )
         return evicted
 
-    def _prefix_sources(self, req, start, before, end, step):
+    def _prefix_sources(self, req, start, before, end, step, chunked=False):
         """Builders of the newly reused tokens [start, before); then record
         this request as builder of the tokens it computes now, [before, end).
 
@@ -319,6 +327,9 @@ class SchedulerStepTracer:
         cache holds it; that is not eviction evidence, so known builders
         stay there (register_capped). The capped status carries across
         continuation chunks and clears when the request matches again.
+        A middle chunk of a chunked prefill (chunked=True) is not registered
+        here: its tokens enter the cache only at the stash in the next
+        scheduling iteration, so the range is deferred to on_chunk_stash.
         """
         fresh_match = req.rid not in self.matched_through
         matched_through = self.matched_through.setdefault(req.rid, self.scheduled_through)
@@ -330,7 +341,9 @@ class SchedulerStepTracer:
             sources = self.provenance.sources(key, seq, start, before) if start < before else ()
             if fresh_match and before >= _max_prefix_len(req, len(seq)):
                 self.capped_matches.add(req.rid)
-            if req.rid in self.capped_matches:
+            if chunked:
+                self.pending_chunks[req.rid] = (key, seq, before, end, step)
+            elif req.rid in self.capped_matches:
                 self.provenance.register_capped(
                     key, seq, before, end, req.rid, step=step
                 )
@@ -348,6 +361,7 @@ class SchedulerStepTracer:
     def arrive(self, req, is_retracted=False):
         self.matched_through.pop(req.rid, None)  # A retracted request matches again.
         self.capped_matches.discard(req.rid)
+        self.pending_chunks.pop(req.rid, None)
         if self.lifecycle:
             if req.rid not in self.known:
                 self.lifecycle.request(req.rid, "arrive", client_id=req.rid)
@@ -363,6 +377,7 @@ class SchedulerStepTracer:
         self.prefilled_to.pop(req.rid, None)
         self.matched_through.pop(req.rid, None)
         self.capped_matches.discard(req.rid)
+        self.pending_chunks.pop(req.rid, None)
 
     def prepare(self, batch):
         # Reject before creating holds/snapshots: ownership flags alone cannot
@@ -399,7 +414,8 @@ class SchedulerStepTracer:
             sources = ()
             if owner.phase == "prefill":
                 sources = self._prefix_sources(
-                    req, prefix + prior_prefix, before, end, batch.forward_iter
+                    req, prefix + prior_prefix, before, end, batch.forward_iter,
+                    chunked=owner.is_chunked,
                 )
             merged = []
             for left, right in sorted([*ranges, (before, end)]):
@@ -621,10 +637,30 @@ class SchedulerStepTracer:
                 self.prefilled_to.pop(req.rid, None)
                 self.matched_through.pop(req.rid, None)
                 self.capped_matches.discard(req.rid)
+                self.pending_chunks.pop(req.rid, None)
 
     def on_schedule(self):
         """Call before prefix matching: freeze which steps the cache holds."""
         self.scheduled_through = self.cached_through
+
+    def on_chunk_stash(self, req):
+        """Call when a chunked prefill's middle chunk is stashed into the
+        cache (stash_chunked_request, at the next scheduling iteration).
+
+        Registers the chunk's deferred range in insertion order: copies whose
+        results were already processed (step at or below the live
+        cached_through) inserted before this stash and stay; copies still
+        pending (step above it) insert after and yield — under overlap the
+        stash runs before the previous result is processed, without overlap
+        after it.
+        """
+        pending = self.pending_chunks.pop(req.rid, None)
+        if pending is None:
+            return
+        key, seq, start, end, step = pending
+        self.provenance.register_stashed(
+            key, seq, start, end, req.rid, step, self.cached_through
+        )
 
     def on_cache_reset(self):
         """flush_cache emptied the prefix cache: start provenance afresh."""
@@ -632,6 +668,7 @@ class SchedulerStepTracer:
         self.prefilled_to.clear()
         self.matched_through.clear()
         self.capped_matches.clear()
+        self.pending_chunks.clear()
         self._evicted_seen = self._evicted_total()
         self._marker("prefix_cache_reset")
 

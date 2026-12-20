@@ -156,6 +156,8 @@ def test_chunked_builder_is_credited_and_hit_not_repeated(tmp_path, monkeypatch)
     # b reuses a's 10 tokens, then prefills 12 more in two chunks.
     b = request("b", list(range(100, 110)) + list(range(200, 212)), cached=10)
     schedule(tracer, extend_batch(2, b, prefix_len=10, extend_len=6, chunked=True))
+    tracer.on_result(NS(forward_iter=2))  # middle-chunk result: not cached, watermark advances
+    tracer.on_chunk_stash(b)  # next iteration stashes chunk 1 into the cache
     schedule(tracer, extend_batch(3, b, prefix_len=16, extend_len=6, chunked=False))
     assert owner(tracer, 2)["prefix_sources"] == [["a", 10]]
     assert owner(tracer, 3)["prefix_sources"] == []  # Own chunk, hit counted once.
@@ -492,7 +494,11 @@ def test_chunked_logprob_cap_keeps_the_first_builder_across_chunks(tmp_path, mon
     b = request("b", prompt, cached=2, return_logprob=True, logprob_start_len=2)
     schedule(tracer, extend_batch(2, b, prefix_len=2, extend_len=3, chunked=True))
     assert owner(tracer, 2)["prefix_sources"] == [["a", 2]]
+    tracer.on_result(NS(forward_iter=2))
+    tracer.on_chunk_stash(b)
     schedule(tracer, extend_batch(3, b, prefix_len=5, extend_len=3, chunked=True))
+    tracer.on_result(NS(forward_iter=3))
+    tracer.on_chunk_stash(b)
     schedule(tracer, extend_batch(4, b, prefix_len=8, extend_len=2, chunked=False))
 
     seq = array("q", prompt)
@@ -523,3 +529,55 @@ def test_positional_embed_overrides_are_excluded_from_provenance(tmp_path, monke
     # b's output tokens are not registered either (excluded like input_embeds).
     out_seq = array("q", [1, 2, 3, 7, 8])
     assert tracer.provenance.sources((None, None), out_seq, 3, 4) == ((None, 1),)
+
+
+def _chunk_and_short_batch(a, b, step=1):
+    """One batch with a's middle-chunk row first, then short request b
+    computing the same prompt from scratch (the chunk row precedes waiting
+    requests by construction, scheduler.py:3973 before 4058)."""
+    return NS(
+        forward_iter=step,
+        forward_mode=Mode.EXTEND,
+        reqs=[a, b],
+        spec_algorithm=NS(is_none=lambda: True),
+        beam_tail=None,
+        prefix_lens=[2, 0],
+        extend_lens=[2, 6],
+        decoding_reqs=[],
+        chunked_req=a,
+    )
+
+
+def test_stashed_chunk_yields_to_result_cached_first_without_overlap(tmp_path, monkeypatch):
+    """Overlap disabled: a continuing chunk prepared before a short request
+    that computes the same suffix registers first, but the short request's
+    result is processed (and cached) first and the chunk is only stashed at
+    the next scheduling iteration. The cache retains the short request's
+    copy, so the stash must not take the builder over.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", [1, 2, 3, 4, 5, 6])
+    b = request("b", [1, 2, 3, 4, 5, 6])
+    schedule(tracer, _chunk_and_short_batch(a, b))
+    tracer.on_result(NS(forward_iter=1))  # b's result processed; a's middle chunk is not cached
+    tracer.on_chunk_stash(a)  # next iteration: a's chunk enters the cache last
+
+    seq = array("q", [1, 2, 3, 4, 5, 6])
+    assert tracer.provenance.sources((None, None), seq, 0, 6) == (("b", 6),)
+
+
+def test_stashed_chunk_takes_over_pending_result_with_overlap(tmp_path, monkeypatch):
+    """Overlap enabled: the stash at the next iteration's start runs before
+    the previous result is processed, so the chunk's copy enters the cache
+    first and must take over from the still-pending registration.
+    """
+    tracer = make_tracer(tmp_path, monkeypatch)
+    a = request("a", [1, 2, 3, 4, 5, 6])
+    b = request("b", [1, 2, 3, 4, 5, 6])
+    schedule(tracer, _chunk_and_short_batch(a, b))
+    tracer.on_chunk_stash(a)  # stash BEFORE the result of step 1 is processed
+
+    seq = array("q", [1, 2, 3, 4, 5, 6])
+    assert tracer.provenance.sources((None, None), seq, 2, 4) == (("a", 2),)
+    tracer.on_result(NS(forward_iter=1))
+    assert tracer.provenance.sources((None, None), seq, 2, 4) == (("a", 2),)
