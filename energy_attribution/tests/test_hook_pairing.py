@@ -285,6 +285,17 @@ def test_unsupported_batch_is_rejected_before_holds_or_gpu_work(runtime, unsuppo
     assert not runtime.events
 
 
+def test_page_size_above_one_is_rejected_at_tracer_init(runtime):
+    """The provenance index is token-granular while the radix cache pages at
+    page_size tokens; above 1 the granularities disagree, so tracing must
+    fail fast instead of misattributing builders.
+    """
+    s = runtime.scheduler
+    s.tree_cache = NS(evicted_tokens_total=0, page_size=2)
+    with pytest.raises(RuntimeError, match="page_size 1"):
+        s.init_step_tracer()
+
+
 @pytest.mark.parametrize("sampling", [False, True])
 def test_model_failure_ends_started_work_once_and_invalidates_accounting(runtime, sampling):
     s, batch = runtime.scheduler, runtime.batch

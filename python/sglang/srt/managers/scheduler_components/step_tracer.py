@@ -820,6 +820,14 @@ def create_step_tracer(
         or getattr(parallel, "dp_size", 1) > 1
     ):
         raise RuntimeError("Tracing requires supported single-host CUDA text generation")
+    if getattr(tree_cache, "page_size", 1) != 1:
+        # The provenance index is token-granular while the radix cache pages
+        # at page_size tokens; above 1 the granularities disagree and cache
+        # hits misattribute builders. Reject until the index is page-aware.
+        raise RuntimeError(
+            "Tracing requires page_size 1; the prefix provenance index is "
+            "token-granular while the radix cache pages at page_size tokens"
+        )
     return SchedulerStepTracer(
         gpu_id=gpu_id,
         enable_overlap=enable_overlap,
