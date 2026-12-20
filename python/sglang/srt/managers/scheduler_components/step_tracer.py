@@ -189,13 +189,12 @@ class SchedulerStepTracer:
         # processed between scheduling and prepare, so prepare must not read
         # the live value.
         self.scheduled_through = 0
-        # Per request: scheduled_through of its first chunk, the only one that
-        # matches the prefix cache; later chunks keep that view.
+        # Per request: (scheduled_through of its first chunk, whether that
+        # match hit its cap). The first chunk is the only one that matches
+        # the prefix cache; later chunks keep that watermark and the cap
+        # status. Cleared with the rest of the match state on retraction,
+        # abort, finish and cache reset.
         self.matched_through = {}
-        # Requests whose first match hit its cap (Req._compute_max_prefix_len):
-        # the whole recomputed tail is cap-forced across all continuation
-        # chunks, so every chunk keeps retained builders (register_capped).
-        self.capped_matches: set[str] = set()
         # Middle chunks of a chunked prefill, keyed by rid: (key, seq, start,
         # end, step, match_through) of the range the chunk computes, with the
         # original match watermark. Middle chunks enter the cache only at the
@@ -326,27 +325,33 @@ class SchedulerStepTracer:
         matched it, not as it is now: a copy cached since is a duplicate.
         A fresh match that hit its cap recomputes the tail even when the
         cache holds it; that is not eviction evidence, so known builders
-        stay there (register_capped). The capped status carries across
-        continuation chunks and clears when the request matches again.
-        A middle chunk of a chunked prefill (chunked=True) is not registered
-        here: its tokens enter the cache only at the stash in the next
-        scheduling iteration, so the range is deferred to on_chunk_stash.
+        stay there (register_capped). The cap status rides in
+        matched_through and carries across continuation chunks, clearing
+        when the request matches again. A middle chunk of a chunked
+        prefill (chunked=True) is not registered here: its tokens enter
+        the cache only at the stash in the next scheduling iteration, so
+        the range is deferred to on_chunk_stash.
         """
-        fresh_match = req.rid not in self.matched_through
-        matched_through = self.matched_through.setdefault(req.rid, self.scheduled_through)
         seq = token_ids(req)
+        entry = self.matched_through.get(req.rid)
+        if entry is None:
+            # First chunk: keep the match watermark and whether the match hit
+            # its cap (Req._compute_max_prefix_len) across all continuation
+            # chunks.
+            capped = seq is not None and before >= _max_prefix_len(req, len(seq))
+            entry = (self.scheduled_through, capped)
+            self.matched_through[req.rid] = entry
+        matched_through, matched_capped = entry
         if seq is None:
             sources = ((None, before - start),) if start < before else ()
         else:
             key = namespace(req)
             sources = self.provenance.sources(key, seq, start, before) if start < before else ()
-            if fresh_match and before >= _max_prefix_len(req, len(seq)):
-                self.capped_matches.add(req.rid)
             if chunked:
                 self.pending_chunks[req.rid] = (
                     key, seq, before, end, step, matched_through,
                 )
-            elif req.rid in self.capped_matches:
+            elif matched_capped:
                 self.provenance.register_capped(
                     key, seq, before, end, req.rid, step=step
                 )
@@ -363,7 +368,6 @@ class SchedulerStepTracer:
 
     def arrive(self, req, is_retracted=False):
         self.matched_through.pop(req.rid, None)  # A retracted request matches again.
-        self.capped_matches.discard(req.rid)
         self.pending_chunks.pop(req.rid, None)
         if self.lifecycle:
             if req.rid not in self.known:
@@ -379,7 +383,6 @@ class SchedulerStepTracer:
         self.recompute_ranges.pop(req.rid, None)
         self.prefilled_to.pop(req.rid, None)
         self.matched_through.pop(req.rid, None)
-        self.capped_matches.discard(req.rid)
         self.pending_chunks.pop(req.rid, None)
 
     def prepare(self, batch):
@@ -639,7 +642,6 @@ class SchedulerStepTracer:
                 self.recompute_ranges.pop(req.rid, None)
                 self.prefilled_to.pop(req.rid, None)
                 self.matched_through.pop(req.rid, None)
-                self.capped_matches.discard(req.rid)
                 self.pending_chunks.pop(req.rid, None)
 
     def on_schedule(self):
@@ -666,7 +668,9 @@ class SchedulerStepTracer:
             return
         key, seq, start, end, step, match_through = pending
         inserted_through = self.cached_through
-        if req.rid in self.capped_matches:
+        entry = self.matched_through.get(req.rid)
+        matched_capped = entry[1] if entry is not None else False
+        if matched_capped:
             # Cap-forced tail: recomputation is not eviction evidence and
             # the insert retains existing copies, so known builders stay.
             cap = _max_prefix_len(req, len(seq))
@@ -691,7 +695,6 @@ class SchedulerStepTracer:
         self.provenance = PrefixProvenance()
         self.prefilled_to.clear()
         self.matched_through.clear()
-        self.capped_matches.clear()
         self.pending_chunks.clear()
         self._evicted_seen = self._evicted_total()
         self._marker("prefix_cache_reset")
