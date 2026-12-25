@@ -6155,9 +6155,12 @@ def run_scheduler_process(
             # Graceful path only: on the exception path the GPU may be wedged
             # and the synchronize() in destroy() could itself hang.
             if scheduler.gracefully_exit:
-                scheduler.release_host_resources()
-                # Last: anything above may still need a working communicator.
-                abort_distributed_environment()
+                try:
+                    scheduler.step_tracer.close()
+                finally:
+                    scheduler.release_host_resources()
+                    # Last: anything above may still need a working communicator.
+                    abort_distributed_environment()
 
 
 def _make_abort_req(
