@@ -376,6 +376,9 @@ class BasePrefixCache(ABC, PrefixCacheTrait):
     storage_prefetch_retries: Optional[StoragePrefetchRetries] = None
     # Set by caches that publish KV placement events; None means they don't.
     kv_events: Optional[KVCacheEventRecorder] = None
+    # Tokens evicted since start, kept even without a metrics collector. The
+    # energy step tracer reads it to report evictions per step.
+    evicted_tokens_total: int = 0
 
     def init_metrics_collector(self):
         from sglang.srt.layers.dp_attention import is_dp_attention_enabled
@@ -392,6 +395,7 @@ class BasePrefixCache(ABC, PrefixCacheTrait):
         self.metrics_collector = radix_cache_cls(labels=labels)
 
     def update_eviction_metrics(self, num_evicted: int, start_time: float):
+        self.evicted_tokens_total += num_evicted
         if self.metrics_collector is not None and num_evicted > 0:
             self.metrics_collector.observe_eviction_duration(
                 time.perf_counter() - start_time

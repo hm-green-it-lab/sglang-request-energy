@@ -1,0 +1,697 @@
+{
+  "date": "2026-11-08",
+  "scope": "native software conformance after SDK publication and SGLang hook-pairing review",
+  "sdk": {
+    "repository": "https://github.com/hm-green-it-lab/inference-energy-attributor",
+    "branch": "codex/request-energy-sdk",
+    "tag": "v0.2.1",
+    "revision": "3ebc71bd6c1c128bcd329ee3dd74ec243fcde029",
+    "version": "0.2.1",
+    "wheel": "llm_request_energy-0.2.1-py3-none-any.whl",
+    "wheel_sha256": "ee646d6dc2dd6ec52577acfdcb20ddf3da5b41e641e656b667c0bfb75b16f96d",
+    "historical_prototype_tag": "v0.2.0"
+  },
+  "engine_sources": {
+    "sglang": {
+      "contributor_base": "90c8d408466081a030f1f37ace8021182f66d5c3",
+      "tested_runtime": "39e15857e6341e414e81d726e62a85f67a51c08c"
+    },
+    "vllm": {
+      "base": "2fb5111bbac7a2e31c0c19c1eb0aa01df5ecb664",
+      "tested_runtime": "e2781a8ab8e416f6c4c2a8804a9706354f598d63",
+      "compiled_version": "0.33.0rc1.dev87+g2fb5111bb"
+    }
+  },
+  "tests": {
+    "local_combined": 88,
+    "isolated_wheel_python": "3.12.7",
+    "isolated_wheel_tests": 50,
+    "native_cpu_tests_per_host": 74,
+    "native_cpu_python": "3.12.3",
+    "native_cpu_test_split": {
+      "sdk": 50,
+      "sglang": 24
+    },
+    "vllm_pre_commit": "passed",
+    "source_files_checksum_verified_per_host": 5275,
+    "deployed_source_matches_runtime_commits": true
+  },
+  "case_defaults": {
+    "requests": 8,
+    "concurrency": 4,
+    "warmup_requests": 2,
+    "loaded_idle_seconds": 15,
+    "pre_seconds": 10,
+    "post_seconds": 10,
+    "poll_seconds": 0.1,
+    "policy": "tokens",
+    "eager": true,
+    "tp": 1,
+    "chunk_tokens": 128,
+    "max_context": 4096,
+    "sampling": "greedy",
+    "sglang_attention": "triton",
+    "sglang_sampling": "pytorch"
+  },
+  "cases": [
+    {
+      "host_profile": "rtx",
+      "engine": "sglang",
+      "mode": "sg-overlap",
+      "requests_reconciled": 8,
+      "software_valid": true,
+      "live_replay_byte_identical": true,
+      "gpu_request_estimates_j": [
+        39.319446968112096,
+        26.28048595645039,
+        28.116697486334736,
+        28.087951652574635,
+        12.811280972689037,
+        16.509867880969516,
+        18.931856598685975,
+        24.413931529171183
+      ],
+      "gpu_min_j": 12.811280972689037,
+      "gpu_max_j": 39.319446968112096,
+      "execution_intervals": 105,
+      "execution_work_kinds": [
+        "forward"
+      ],
+      "domain_totals": {
+        "gpu": {
+          "idle_unowned_j": 1581.4697415250264,
+          "measured_j": 1804.095189972096,
+          "other_j": 0.0,
+          "request_j": 194.47151904498756,
+          "unattributed_j": 28.153929402082376
+        },
+        "rapl_package": {
+          "idle_unowned_j": 1583.4382234434488,
+          "measured_j": 1874.6721249999973,
+          "other_j": 0.0,
+          "request_j": 176.6433804685482,
+          "unattributed_j": 114.5905210880006
+        }
+      },
+      "max_abs_residual_j": 7.105427357601002e-15,
+      "request_results_sha256": "09bcb21ed08ef33b2de0b3cc9f7cf3ecc0b1edd185dec077c907b61e220b07a4",
+      "ledger_sha256": "e427cee237810f7e8e7e77515af70b842fcb8e307b19f6579d5c7c48612b4ef3",
+      "provenance": {
+        "container_digest": "sha256:e78bf907debdbf7f2a99cd1d017c11ee2a6c11ad895ac28b03683d0b5787b8bc",
+        "container_digest_kind": "docker-image-config",
+        "cuda_graph": false,
+        "delayed_sampling": false,
+        "engine": "sglang",
+        "engine_commit": "39e15857e6341e414e81d726e62a85f67a51c08c",
+        "image_reference": "lmsysorg/sglang:v0.5.21",
+        "model_file_sha256": {
+          "config.json": "504a6b58c4271583724e66584b6b7698aea18450209df6b2f7582df0e89cee59",
+          "model.safetensors": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba",
+          "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+          "tokenizer_config.json": "3c04ed3ca964ea2f6b2b5faf0dc4d31aec1cb1e8b4bcf63f402d295046b422b5"
+        },
+        "model_revision": "local-Qwen3-0.6B-Base-file-hashes",
+        "overlap": true,
+        "sdk_version": "0.2.1",
+        "sdk_wheel_sha256": "ee646d6dc2dd6ec52577acfdcb20ddf3da5b41e641e656b667c0bfb75b16f96d",
+        "tp_size": 1,
+        "validation_driver_sha256": "54f22c28ed054e71b2ac50e9a305c65e099f3e6d9f15494012d60c59fddf7d2c"
+      },
+      "native_cross_format_validation": [
+        {
+          "native_steps": 105,
+          "ok": true,
+          "shared_executions": 105
+        }
+      ],
+      "alternative_policy_replays": {
+        "equal": true,
+        "activity": true
+      },
+      "final_delay_seconds": [
+        0.163883606,
+        0.181873894,
+        0.190728252,
+        0.19911632,
+        0.211952993,
+        0.221877871,
+        0.222728982,
+        0.226276176
+      ],
+      "native_checker_ok": true,
+      "plot_sha256": {
+        "step_duration.png": "2f120192b8c31a2df5766c7959c1ded6bf394d75de0683878e953cef9ec2dc61",
+        "step_timeline.png": "12241bd1653eeee8d524ebe75abb96e3fdb22a9bd47be76c3782741ce7ff086c",
+        "request_timeline.png": "5f6856a3a78358bd7e94d211c55750fbf75eb0d16d90d941d211c6a4684f5716",
+        "trace_vs_manifest.png": "e72b93d4b5611b4133771d111c7ef17bbbce30810e935498dc884ac161b5a724"
+      },
+      "max_observed_final_delay_s": 0.226276176,
+      "coverage_domains": [
+        "gpu",
+        "rapl_package"
+      ]
+    },
+    {
+      "host_profile": "rtx",
+      "engine": "sglang",
+      "mode": "sg-nonoverlap",
+      "requests_reconciled": 8,
+      "software_valid": true,
+      "live_replay_byte_identical": true,
+      "gpu_request_estimates_j": [
+        14.430987176362107,
+        8.467359814378685,
+        9.288897669058509,
+        10.107493573042252,
+        11.396175921344293,
+        12.511005610158188,
+        14.537528193905825,
+        19.223324135978217
+      ],
+      "gpu_min_j": 8.467359814378685,
+      "gpu_max_j": 19.223324135978217,
+      "execution_intervals": 99,
+      "execution_work_kinds": [
+        "forward"
+      ],
+      "domain_totals": {
+        "gpu": {
+          "idle_unowned_j": 1584.810779276027,
+          "measured_j": 1712.0642783390233,
+          "other_j": 0.0,
+          "request_j": 99.96277209422809,
+          "unattributed_j": 27.290726968768116
+        },
+        "rapl_package": {
+          "idle_unowned_j": 1547.1487127439184,
+          "measured_j": 1724.8094839999965,
+          "other_j": 0.0,
+          "request_j": 92.0579934853521,
+          "unattributed_j": 85.60277777072642
+        }
+      },
+      "max_abs_residual_j": 1.0658141036401503e-14,
+      "request_results_sha256": "d49ec245f23cb03622284950c76354e4498af2afe2bf1a02aa133a7f4d94a86d",
+      "ledger_sha256": "b3797375c5158c10a9b453db4869c0afc83bb0b0eea4bf754a65a900a9abd6c8",
+      "provenance": {
+        "container_digest": "sha256:e78bf907debdbf7f2a99cd1d017c11ee2a6c11ad895ac28b03683d0b5787b8bc",
+        "container_digest_kind": "docker-image-config",
+        "cuda_graph": false,
+        "delayed_sampling": false,
+        "engine": "sglang",
+        "engine_commit": "39e15857e6341e414e81d726e62a85f67a51c08c",
+        "image_reference": "lmsysorg/sglang:v0.5.21",
+        "model_file_sha256": {
+          "config.json": "504a6b58c4271583724e66584b6b7698aea18450209df6b2f7582df0e89cee59",
+          "model.safetensors": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba",
+          "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+          "tokenizer_config.json": "3c04ed3ca964ea2f6b2b5faf0dc4d31aec1cb1e8b4bcf63f402d295046b422b5"
+        },
+        "model_revision": "local-Qwen3-0.6B-Base-file-hashes",
+        "overlap": false,
+        "sdk_version": "0.2.1",
+        "sdk_wheel_sha256": "ee646d6dc2dd6ec52577acfdcb20ddf3da5b41e641e656b667c0bfb75b16f96d",
+        "tp_size": 1,
+        "validation_driver_sha256": "54f22c28ed054e71b2ac50e9a305c65e099f3e6d9f15494012d60c59fddf7d2c"
+      },
+      "native_cross_format_validation": [
+        {
+          "native_steps": 99,
+          "ok": true,
+          "shared_executions": 99
+        }
+      ],
+      "alternative_policy_replays": {
+        "equal": true,
+        "activity": true
+      },
+      "final_delay_seconds": [
+        0.156047379,
+        0.158321171,
+        0.174059946,
+        0.185478997,
+        0.192076864,
+        0.194679225,
+        0.218887358,
+        0.235249405
+      ],
+      "native_checker_ok": true,
+      "plot_sha256": {
+        "step_duration.png": "15454b897fefef31baba01e1d632f569c2339f724e0c45f7c29759d3971b7ee8",
+        "step_timeline.png": "f13e25e9d0a8157208ab48295a07cf429ae41bddfc47fb4e2d04032174b620a4",
+        "request_timeline.png": "3d85ef2b168fd05572abbef04e856d1ee9d19da7fea03603a31945ceb04532ea",
+        "trace_vs_manifest.png": "269822cf21d863411ab0b3afdf48b94a12b49edd0e939f82f6567ea995ed2d26"
+      },
+      "max_observed_final_delay_s": 0.235249405,
+      "coverage_domains": [
+        "gpu",
+        "rapl_package"
+      ]
+    },
+    {
+      "host_profile": "rtx",
+      "engine": "sglang",
+      "mode": "sg-delayed",
+      "requests_reconciled": 8,
+      "software_valid": true,
+      "live_replay_byte_identical": true,
+      "gpu_request_estimates_j": [
+        15.152276638019924,
+        9.044835156519216,
+        9.881676257200315,
+        10.73831197877692,
+        12.610837942147409,
+        13.843519513122692,
+        16.061952630652353,
+        21.228383902841067
+      ],
+      "gpu_min_j": 9.044835156519216,
+      "gpu_max_j": 21.228383902841067,
+      "execution_intervals": 210,
+      "execution_work_kinds": [
+        "forward",
+        "sampling"
+      ],
+      "domain_totals": {
+        "gpu": {
+          "idle_unowned_j": 1593.948237045422,
+          "measured_j": 1730.3015850041681,
+          "other_j": 0.0,
+          "request_j": 108.56179401927987,
+          "unattributed_j": 27.791553939466585
+        },
+        "rapl_package": {
+          "idle_unowned_j": 1615.3367405856177,
+          "measured_j": 1823.5985030000002,
+          "other_j": 0.0,
+          "request_j": 104.21481350334318,
+          "unattributed_j": 104.04694891103921
+        }
+      },
+      "max_abs_residual_j": 7.105427357601002e-15,
+      "request_results_sha256": "a5a1bf071607246303efc17ccc40d4ba8546780c866d2f98baaef5c3dc2ddbdf",
+      "ledger_sha256": "7043095656ecbc2de60a3e7d0c4280792cdb062465fa6b3c9cca521cf30303d9",
+      "provenance": {
+        "container_digest": "sha256:e78bf907debdbf7f2a99cd1d017c11ee2a6c11ad895ac28b03683d0b5787b8bc",
+        "container_digest_kind": "docker-image-config",
+        "cuda_graph": false,
+        "delayed_sampling": true,
+        "engine": "sglang",
+        "engine_commit": "39e15857e6341e414e81d726e62a85f67a51c08c",
+        "image_reference": "lmsysorg/sglang:v0.5.21",
+        "model_file_sha256": {
+          "config.json": "504a6b58c4271583724e66584b6b7698aea18450209df6b2f7582df0e89cee59",
+          "model.safetensors": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba",
+          "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+          "tokenizer_config.json": "3c04ed3ca964ea2f6b2b5faf0dc4d31aec1cb1e8b4bcf63f402d295046b422b5"
+        },
+        "model_revision": "local-Qwen3-0.6B-Base-file-hashes",
+        "overlap": true,
+        "sdk_version": "0.2.1",
+        "sdk_wheel_sha256": "ee646d6dc2dd6ec52577acfdcb20ddf3da5b41e641e656b667c0bfb75b16f96d",
+        "tp_size": 1,
+        "validation_driver_sha256": "54f22c28ed054e71b2ac50e9a305c65e099f3e6d9f15494012d60c59fddf7d2c"
+      },
+      "native_cross_format_validation": [
+        {
+          "native_steps": 105,
+          "ok": true,
+          "shared_executions": 210
+        }
+      ],
+      "alternative_policy_replays": {
+        "equal": true,
+        "activity": true
+      },
+      "final_delay_seconds": [
+        0.170924243,
+        0.174597187,
+        0.180702002,
+        0.182050243,
+        0.182803404,
+        0.186275368,
+        0.207228358,
+        0.218037088
+      ],
+      "native_checker_ok": true,
+      "plot_sha256": {
+        "step_duration.png": "e3a98e247b0dfe4068855ea14c68ae3ff9676c0a7f9694ee3d9aea337ceba1c1",
+        "step_timeline.png": "67c753d92891b0050baf8f670a937b4e029b4a9a9cc5f4b1402341166eb7e49f",
+        "request_timeline.png": "848044c11f39b088c09b08b43f6e410bce0d1dcedefcb96413623a8f1e7251a2",
+        "trace_vs_manifest.png": "e72b93d4b5611b4133771d111c7ef17bbbce30810e935498dc884ac161b5a724"
+      },
+      "max_observed_final_delay_s": 0.218037088,
+      "coverage_domains": [
+        "gpu",
+        "rapl_package"
+      ]
+    },
+    {
+      "host_profile": "a100",
+      "engine": "sglang",
+      "mode": "sg-overlap",
+      "requests_reconciled": 8,
+      "software_valid": true,
+      "live_replay_byte_identical": true,
+      "gpu_request_estimates_j": [
+        22.919350435312936,
+        96.7257938011801,
+        103.94609534749195,
+        25.815579456482162,
+        20.9126873067443,
+        20.097919956426182,
+        24.2649749393995,
+        31.207793222626318
+      ],
+      "gpu_min_j": 20.097919956426182,
+      "gpu_max_j": 103.94609534749195,
+      "execution_intervals": 106,
+      "execution_work_kinds": [
+        "forward"
+      ],
+      "domain_totals": {
+        "gpu": {
+          "idle_unowned_j": 1734.4995689020218,
+          "measured_j": 2099.1388125177355,
+          "other_j": 0.0,
+          "request_j": 345.8901944656635,
+          "unattributed_j": 18.749049150050244
+        }
+      },
+      "max_abs_residual_j": 8.881784197001252e-15,
+      "request_results_sha256": "43d736e7033fb21017297fbdccd026ed3b5e6758ef77db6a00b88029ecc0e38f",
+      "ledger_sha256": "35459d2e6951053295a171e907ebc51e8f63b4666cc2dfe8ccba97a50932f0ec",
+      "provenance": {
+        "container_digest": "sha256:df648a50cebd0aad1edac27bdc314c52e7306c786c089c3216b5c61fb11dbebb",
+        "container_digest_kind": "docker-image-config",
+        "cuda_graph": false,
+        "delayed_sampling": false,
+        "engine": "sglang",
+        "engine_commit": "39e15857e6341e414e81d726e62a85f67a51c08c",
+        "image_reference": "request-energy/sglang-repair:20261108",
+        "model_file_sha256": {
+          "config.json": "660db3b73d788119c04535e48cf9be5f55bc3100841a718637ae695b442f27dd",
+          "model.safetensors": "f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b",
+          "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+          "tokenizer_config.json": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101"
+        },
+        "model_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+        "overlap": true,
+        "sdk_version": "0.2.1",
+        "sdk_wheel_sha256": "ee646d6dc2dd6ec52577acfdcb20ddf3da5b41e641e656b667c0bfb75b16f96d",
+        "tp_size": 1,
+        "validation_driver_sha256": "54f22c28ed054e71b2ac50e9a305c65e099f3e6d9f15494012d60c59fddf7d2c"
+      },
+      "native_cross_format_validation": [
+        {
+          "native_steps": 106,
+          "ok": true,
+          "shared_executions": 106
+        }
+      ],
+      "alternative_policy_replays": {
+        "equal": true,
+        "activity": true
+      },
+      "final_delay_seconds": [
+        0.078913492,
+        0.081170511,
+        0.084237736,
+        0.087811423,
+        0.128303281,
+        0.136392247,
+        0.139496602,
+        0.148563405
+      ],
+      "native_checker_ok": true,
+      "plot_sha256": {
+        "step_duration.png": "55927c0bed64b0201294a1405c4533177795910caf75167f6aa3cc50fd84de68",
+        "step_timeline.png": "d505a206e957eace8c4f4dbdd0ba2bb40880ee0d5206bfafad1daf008f952256",
+        "request_timeline.png": "dac21cea68cf4a31b9010f9a4d2927dca7783a10b4160a8ca4b1781436f36e28",
+        "trace_vs_manifest.png": "7c594f46181f979a2b39432708aaa856b8ec18d64ef4309c09608a3803beabe3"
+      },
+      "max_observed_final_delay_s": 0.148563405,
+      "coverage_domains": [
+        "gpu"
+      ]
+    },
+    {
+      "host_profile": "a100",
+      "engine": "sglang",
+      "mode": "sg-nonoverlap",
+      "requests_reconciled": 8,
+      "software_valid": true,
+      "live_replay_byte_identical": true,
+      "gpu_request_estimates_j": [
+        19.760456933497817,
+        18.83947009375797,
+        16.512744907383528,
+        17.73843147635967,
+        18.63530710564054,
+        20.593051400102595,
+        24.558049804894818,
+        31.564152865266074
+      ],
+      "gpu_min_j": 16.512744907383528,
+      "gpu_max_j": 31.564152865266074,
+      "execution_intervals": 100,
+      "execution_work_kinds": [
+        "forward"
+      ],
+      "domain_totals": {
+        "gpu": {
+          "idle_unowned_j": 1733.7555860009154,
+          "measured_j": 1912.144304650251,
+          "other_j": 0.0,
+          "request_j": 168.201664586903,
+          "unattributed_j": 10.187054062433504
+        }
+      },
+      "max_abs_residual_j": 8.881784197001252e-15,
+      "request_results_sha256": "7ea5b378dc1308eb4454b7720bdc0e2753592f79208bb31b82f3238397f3d243",
+      "ledger_sha256": "b60a187a8efe7ca3448d1165cf1ec34b9720f59dace4c524d3a246bfe0233f18",
+      "provenance": {
+        "container_digest": "sha256:df648a50cebd0aad1edac27bdc314c52e7306c786c089c3216b5c61fb11dbebb",
+        "container_digest_kind": "docker-image-config",
+        "cuda_graph": false,
+        "delayed_sampling": false,
+        "engine": "sglang",
+        "engine_commit": "39e15857e6341e414e81d726e62a85f67a51c08c",
+        "image_reference": "request-energy/sglang-repair:20261108",
+        "model_file_sha256": {
+          "config.json": "660db3b73d788119c04535e48cf9be5f55bc3100841a718637ae695b442f27dd",
+          "model.safetensors": "f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b",
+          "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+          "tokenizer_config.json": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101"
+        },
+        "model_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+        "overlap": false,
+        "sdk_version": "0.2.1",
+        "sdk_wheel_sha256": "ee646d6dc2dd6ec52577acfdcb20ddf3da5b41e641e656b667c0bfb75b16f96d",
+        "tp_size": 1,
+        "validation_driver_sha256": "54f22c28ed054e71b2ac50e9a305c65e099f3e6d9f15494012d60c59fddf7d2c"
+      },
+      "native_cross_format_validation": [
+        {
+          "native_steps": 100,
+          "ok": true,
+          "shared_executions": 100
+        }
+      ],
+      "alternative_policy_replays": {
+        "equal": true,
+        "activity": true
+      },
+      "final_delay_seconds": [
+        0.07139868,
+        0.102410385,
+        0.117302996,
+        0.138122646,
+        0.142460068,
+        0.150344711,
+        0.152371334,
+        0.156997794
+      ],
+      "native_checker_ok": true,
+      "plot_sha256": {
+        "step_duration.png": "ab317df564f944c246b5c3a62f36f6e80ec1245a318e39ab67e83d087aa9b663",
+        "step_timeline.png": "9efdd14e21aa45143ac3d28d8ce87efcbdf625860f408ca09dcc48568475ea9e",
+        "request_timeline.png": "797d83e6a933360c53f5bcfd898f65751456b69203d16a07ac99dfe55b25922b",
+        "trace_vs_manifest.png": "1b72694c3b667e619dad2534db2922dbd173bb7e4b148439b25bc4d1c82da5e2"
+      },
+      "max_observed_final_delay_s": 0.156997794,
+      "coverage_domains": [
+        "gpu"
+      ]
+    },
+    {
+      "host_profile": "a100",
+      "engine": "sglang",
+      "mode": "sg-delayed",
+      "requests_reconciled": 8,
+      "software_valid": true,
+      "live_replay_byte_identical": true,
+      "gpu_request_estimates_j": [
+        37.89397202052927,
+        18.701706459933206,
+        21.067414840542305,
+        23.04659297812612,
+        29.67157716222326,
+        32.189397918537864,
+        36.86225357495922,
+        47.61303316186465
+      ],
+      "gpu_min_j": 18.701706459933206,
+      "gpu_max_j": 47.61303316186465,
+      "execution_intervals": 210,
+      "execution_work_kinds": [
+        "forward",
+        "sampling"
+      ],
+      "domain_totals": {
+        "gpu": {
+          "idle_unowned_j": 1738.9276782453521,
+          "measured_j": 2000.2660433442884,
+          "other_j": 0.0,
+          "request_j": 247.04594811671586,
+          "unattributed_j": 14.292416982221384
+        }
+      },
+      "max_abs_residual_j": 1.5987211554602254e-14,
+      "request_results_sha256": "ca827b5f3d296126ab1d2a7c11fc45a16e0e814b5d4238ce3aabbbfb638d81ab",
+      "ledger_sha256": "38be79f49fce9428f2cc9a1674d8ff9d9eda7c817c9efb5656a241843d04a7b9",
+      "provenance": {
+        "container_digest": "sha256:df648a50cebd0aad1edac27bdc314c52e7306c786c089c3216b5c61fb11dbebb",
+        "container_digest_kind": "docker-image-config",
+        "cuda_graph": false,
+        "delayed_sampling": true,
+        "engine": "sglang",
+        "engine_commit": "39e15857e6341e414e81d726e62a85f67a51c08c",
+        "image_reference": "request-energy/sglang-repair:20261108",
+        "model_file_sha256": {
+          "config.json": "660db3b73d788119c04535e48cf9be5f55bc3100841a718637ae695b442f27dd",
+          "model.safetensors": "f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b",
+          "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+          "tokenizer_config.json": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101"
+        },
+        "model_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+        "overlap": true,
+        "sdk_version": "0.2.1",
+        "sdk_wheel_sha256": "ee646d6dc2dd6ec52577acfdcb20ddf3da5b41e641e656b667c0bfb75b16f96d",
+        "tp_size": 1,
+        "validation_driver_sha256": "54f22c28ed054e71b2ac50e9a305c65e099f3e6d9f15494012d60c59fddf7d2c"
+      },
+      "native_cross_format_validation": [
+        {
+          "native_steps": 105,
+          "ok": true,
+          "shared_executions": 210
+        }
+      ],
+      "alternative_policy_replays": {
+        "equal": true,
+        "activity": true
+      },
+      "final_delay_seconds": [
+        0.107314444,
+        0.109187837,
+        0.140939074,
+        0.142700154,
+        0.165911414,
+        0.178252537,
+        0.183835863,
+        0.188191005
+      ],
+      "native_checker_ok": true,
+      "plot_sha256": {
+        "step_duration.png": "75e70938d6846b5b720127d046f1140bb31237a2b4daa247d8dc8bed5b6a0b17",
+        "step_timeline.png": "eed00eb242648dd9a7c7fcd261b75aabd1dc52f87e9f907b7009fe9a94dee768",
+        "request_timeline.png": "539c394fbde44e5ae197839757b5a0b4f1b613cc5774fcb846bf3f854c915400",
+        "trace_vs_manifest.png": "e72b93d4b5611b4133771d111c7ef17bbbce30810e935498dc884ac161b5a724"
+      },
+      "max_observed_final_delay_s": 0.188191005,
+      "coverage_domains": [
+        "gpu"
+      ]
+    }
+  ],
+  "output_comparisons": [
+    {
+      "host_profile": "rtx",
+      "concurrency": 4,
+      "differences": [],
+      "engine": "sglang",
+      "output_hashes_and_token_counts_equal": true,
+      "overhead_validated": false,
+      "request_gap_seconds": 0.0,
+      "requests_compared": 8,
+      "scope": "fixed greedy trace-on/off output check; arrival order uncontrolled"
+    },
+    {
+      "host_profile": "a100",
+      "concurrency": 4,
+      "differences": [],
+      "engine": "sglang",
+      "output_hashes_and_token_counts_equal": true,
+      "overhead_validated": false,
+      "request_gap_seconds": 0.0,
+      "requests_compared": 8,
+      "scope": "fixed greedy trace-on/off output check; arrival order uncontrolled"
+    }
+  ],
+  "native_only": [
+    {
+      "host_profile": "rtx",
+      "requests": 8,
+      "native_checker_ok": true,
+      "canonical_files": 0,
+      "plot_sha256": {
+        "step_duration.png": "4123a80e70c0d5ad42160d33c8c6b26619acb709d1f0acd4028740dcf65b9ce8",
+        "step_timeline.png": "8ebf33b2a9dc8c5112a11799a95742445466a076a3f6000e4327a99d5b8dfbb7",
+        "request_timeline.png": "dc4bc1946006b2723c100f001dc2946d73287d218599d5beefd3949d08277856",
+        "trace_vs_manifest.png": "e72b93d4b5611b4133771d111c7ef17bbbce30810e935498dc884ac161b5a724"
+      }
+    },
+    {
+      "host_profile": "a100",
+      "requests": 8,
+      "native_checker_ok": true,
+      "canonical_files": 0,
+      "plot_sha256": {
+        "step_duration.png": "36a1e413e3d4fa7cd9662e031e6c6cd1a1c2e4d6d3a758fb3827c16d75cd9266",
+        "step_timeline.png": "10d099d2ace9228f14e3d7103d8d261a3f95ec26e8b8b0a13b050aa71a92e714",
+        "request_timeline.png": "9bb7502958efb9b42c5d236a4969cdca79b9d46b57723f219a94082f8f39b886",
+        "trace_vs_manifest.png": "e72b93d4b5611b4133771d111c7ef17bbbce30810e935498dc884ac161b5a724"
+      }
+    }
+  ],
+  "local_archive_sha256": {
+    "rtx-review-completed.tar.gz": "faa8eb69568a6c31583d83a29881172d92c5331e5066fd25867e6824dc60ab60",
+    "a100-review-completed.tar.gz": "99e281ecf116cac413cd2e4bdca2874d1c0e54816ee3139ccbb45b9d8eecb09b"
+  },
+  "contributor_tools": {
+    "step_trace_client.py": "928f892584574e586d73be99821d524e8a68afc75bc9dc7cbbbec518faa369a9",
+    "plot_step_trace.py": "31b7ab585c9c1cc93071e00d2dea6c4a7ce2de348093e5fbc6a35e57f5f2feef"
+  },
+  "restoration": {
+    "rtx_original_container_id_image_ports_identical": true,
+    "rtx_health_generate_ready": true,
+    "rtx_preexisting_containers_retained": 15,
+    "a100_public_container_start_unchanged": "2026-10-22T09:32:17.66750089Z",
+    "a100_free_gpu_returned_to_zero_MiB": true
+  },
+  "limits": [
+    "Conservation and live/replay equivalence validate accounting, not physical per-request accuracy.",
+    "Only two short warmups; cold JIT shapes remain possible, including the larger A100 overlap estimates. No engine ranking is inferred.",
+    "RTX sensor averaging uncertainty remains one second despite 100 ms polling. Final-delay values describe modeled result availability.",
+    "RTX has genuine RAPL package coverage, no DRAM domain. CPU cgroup ratio and CPU/DRAM model accuracy are not validated. A100 uses NVML only.",
+    "The second A100 retains its public service; shared-host interference remains possible.",
+    "Native cancellation/preemption, failure injection, CUDA graphs, alternate vLLM runner configurations and TP>1 remain open.",
+    "Accuracy references and paired overhead measurements remain open. hardware_validated and research_ready remain false.",
+    "Current concurrent output comparisons match 8/8 in both engines on both hosts. The historical Nov 2 A100 vLLM difference is retained in the earlier receipt; arbitrary-schedule output invariance is not established.",
+    "Unsupported configuration guards are exercised by CPU tests of actual scheduler dispatch/init methods, not by loading every unsupported native configuration."
+  ],
+  "hardware_validated": false,
+  "research_ready": false,
+  "raw_artifacts": "Private lab exports are retained under energy-runs/2026-11-08-review; archive and plot hashes are recorded without credentials or host addresses."
+}
